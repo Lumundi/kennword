@@ -191,6 +191,14 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     4a0acc33: with `SMTP_SECURITY=starttls`, a session ends with `Unexpected data after the STARTTLS
     reply.` when anything follows the reply to `STARTTLS` before the TLS handshake, and one reply may
     take 100,000 bytes. Vaultwarden 1.37.5 uses lettre 0.11.23. This comes with the next pin anyway.
+  - The SSO login matches the provider's identity (issuer and subject) exactly, byte for byte, and the
+    address it links an existing account by exactly apart from case. Vaultwarden compares in the
+    database, and MySQL and MariaDB compare with the column's collation, which by default ignores case
+    and accents; there a provider account whose subject differs from another user's only in that way, or
+    whose verified address differs only in accents, can be taken for that user's. A login whose identity
+    or address the collation still takes for another user's is refused (`Existing user with a similar
+    identity or email`, or `Existing SSO user with a similar identity` once it is linked) instead of
+    being linked or signed up. PostgreSQL and SQLite compare exactly anyway.
 - **Development routes.** Vaultwarden's debug builds serve static files from the source tree at
   `/vw_static/`; release builds do not, and neither does Kennword.
 - **Caches.** Do not cache Laravel's configuration or routes (see

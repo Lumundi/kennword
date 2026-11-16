@@ -58,6 +58,45 @@ class SsoTest extends TestCase
             SsoUser::findByMail('judy@example.com')[1]->identifier ?? null]);
     }
 
+    /**
+     * MySQL and MariaDB compare with the column's collation, which ignores
+     * case and accents: the lookups compare exactly once the database has
+     * answered, and what the collation still takes for equal is reported.
+     */
+    #[DataProvider('drivers')]
+    public function test_the_lookups_compare_exactly(string $driver): void
+    {
+        $this->useDatabase($driver);
+
+        $jose = User::new('jose@example.com');
+        $jose->save();
+        SsoUser::new($jose->uuid, 'https://idp/SubJose')->save();
+
+        $this->assertSame($jose->uuid, SsoUser::findByIdentifier('https://idp/SubJose')[0]->uuid ?? null);
+        $this->assertSame($jose->uuid, SsoUser::findByMail('JOSE@example.com')[0]->uuid ?? null);
+        foreach (['https://idp/subjose', 'https://idp/SUBJOSE', 'https://idp/SubJosé'] as $identifier) {
+            $this->assertNull(SsoUser::findByIdentifier($identifier), $identifier);
+        }
+        foreach (['josé@example.com', 'JOSÉ@example.com', 'jose@exämple.com'] as $email) {
+            $this->assertNull(SsoUser::findByMail($email), $email);
+        }
+
+        $collation = $driver === 'mysql';
+        $this->assertSame($collation, SsoUser::similarExists('https://idp/subjose', null));
+        $this->assertSame($collation, SsoUser::similarExists('https://idp/other', 'josé@example.com'));
+        $this->assertTrue(SsoUser::similarExists('https://idp/SubJose', null));
+        $this->assertFalse(SsoUser::similarExists('https://idp/other', 'other@example.com'));
+
+        // An address stored with capitals, as a change of address writes it (post_email keeps the new
+        // address as sent): the collation finds it, and so does the lookup, as before; an exact
+        // comparison in the database does not.
+        $mixed = User::new('mixed@example.com');
+        $mixed->email = 'Mixed@Example.com';
+        $mixed->save();
+        $this->assertSame($collation ? $mixed->uuid : null, SsoUser::findByMail('MIXED@example.com')[0]->uuid ?? null);
+        $this->assertNull(SsoUser::findByMail('mixéd@example.com'));
+    }
+
     public function test_without_sso(): void
     {
         $this->useDatabase('sqlite');

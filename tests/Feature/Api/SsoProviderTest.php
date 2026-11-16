@@ -6,6 +6,7 @@ use App\Models\SsoUser;
 use App\Models\User;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Concerns\UsesFakeServices;
@@ -72,6 +73,59 @@ class SsoProviderTest extends TestCase
     }
 
     /**
+     * A provider account whose subject or verified address differs from an
+     * existing user's only in case or accents is not that user, also where
+     * the database's collation takes them for equal (MySQL, MariaDB): it
+     * gets an account of its own, or none, but never logs in as the other.
+     */
+    #[DataProvider('drivers')]
+    public function test_a_similar_identity_or_address_is_not_another_user(string $driver): void
+    {
+        $this->useDatabase($driver);
+
+        $this->login($this->ssoCode(['email' => 'alice@example.com', 'sub' => 'SubAlice']))->assertStatus(200);
+        $alice = User::findByMail('alice@example.com') ?? throw new RuntimeException('No account for alice.');
+        $jose = User::new('jose@example.com');
+        $jose->setPassword('hash', 'user-key', false, null);
+        $jose->private_key = '2.private';
+        $jose->save();
+        $similar = 'Existing user with a similar identity or email';
+
+        foreach (['subalice', 'SúbAlice'] as $index => $sub) {
+            $response = $this->login($this->ssoCode(['email' => "other-{$index}@example.com", 'sub' => $sub]));
+            if ($driver === 'mysql') {
+                $response->assertStatus(400)->assertJsonPath('message', $similar);
+            } else {
+                $response->assertStatus(200);
+                $this->assertNotSame($alice->uuid, self::userOf($response));
+            }
+        }
+
+        // Unknown to the database or refused by it as an address; the password account stays unlinked.
+        foreach (['josé@example.com', 'jose@exämple.com'] as $email) {
+            $response = $this->login($this->ssoCode(['email' => $email, 'sub' => 'sub-'.sha1($email)]))->assertStatus(400);
+            if ($driver === 'mysql') {
+                $response->assertJsonPath('message', $similar);
+            }
+        }
+        $this->assertNull((SsoUser::findByMail('jose@example.com') ?? [null, null])[1]);
+        $this->assertSame($jose->uuid, User::findByMail('jose@example.com')?->uuid);
+        $this->assertSame(['https://'.self::$servicesHost.'/oidc/SubAlice'], SsoUser::query()->where('user_uuid', $alice->uuid)->pluck('identifier')->all());
+
+        // The account with the same address is linked, but not to what the collation takes for another user's identity.
+        $response = $this->login($this->ssoCode(['email' => 'jose@example.com', 'sub' => 'SUBALICE']));
+        if ($driver === 'mysql') {
+            $response->assertStatus(400)->assertJsonPath('message', 'Existing SSO user with a similar identity');
+            $this->assertNull((SsoUser::findByMail('jose@example.com') ?? [null, null])[1]);
+        } else {
+            $this->assertSame($jose->uuid, self::userOf($response->assertStatus(200)));
+        }
+
+        // The same identity and address still log in.
+        $this->assertSame($alice->uuid, self::userOf($this->login($this->ssoCode(['email' => 'alice@example.com', 'sub' => 'SubAlice']))->assertStatus(200)));
+    }
+
+    /**
      * Vaultwarden be5d3ad9 and 6ed6921c: only SSO_DEBUG_TOKENS logs the
      * provider's tokens, and its errors are escaped.
      */
@@ -120,6 +174,20 @@ class SsoProviderTest extends TestCase
         parse_str((string) parse_url((string) $signin->headers->get('Location'), PHP_URL_QUERY), $params);
 
         return is_string($params['code'] ?? null) ? $params['code'] : throw new RuntimeException('No code for the client.');
+    }
+
+    /**
+     * The user an access token was made for.
+     *
+     * @param  TestResponse<Response>  $response
+     */
+    private static function userOf(TestResponse $response): string
+    {
+        $token = $response->json('access_token');
+        $payload = explode('.', is_string($token) ? $token : '')[1] ?? '';
+        $claims = json_decode((string) base64_decode(strtr($payload, '-_', '+/'), true), true);
+
+        return is_array($claims) && is_string($claims['sub'] ?? null) ? $claims['sub'] : throw new RuntimeException('No user in the access token.');
     }
 
     /**

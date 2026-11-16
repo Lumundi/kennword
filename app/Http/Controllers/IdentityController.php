@@ -485,6 +485,13 @@ final readonly class IdentityController
             }
         }
 
+        // The lookups compare exactly. What the database's collation still takes for another
+        // user's identity or address must be neither linked nor signed up.
+        if ($userWithSso !== null && $userWithSso[1] === null && SsoUser::similarExists($infos->identifier, null)) {
+            logger()->error("Login failure ({$infos->identifier}), the identity differs from another user's only in case or accents");
+            throw $failed('Existing SSO user with a similar identity');
+        }
+
         $now = Dates::now();
         $twofactorToken = null;
         if ($userWithSso === null) {
@@ -496,6 +503,10 @@ final readonly class IdentityController
             }
             if ($infos->emailVerified === false) {
                 throw $failed('You need to verify your email with your provider before you can log in');
+            }
+            if (SsoUser::similarExists($infos->identifier, $infos->email)) {
+                logger()->error("Login failure ({$infos->identifier}), the identity or the email ({$infos->email}) differs from another user's only in case or accents");
+                throw $failed('Existing user with a similar identity or email');
             }
 
             $user = User::new($infos->email, $infos->userName);
