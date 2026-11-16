@@ -110,7 +110,9 @@ function respond(string $method, string $target, array $headers, string $body, s
  * whoever the test names with extra parameters: email, sub (default from
  * the email), name and verified (true, false, text-true and text-false for
  * the strings some providers send, or absent); deny=1 answers
- * with an error instead, described by deny_description if given. Tokens are RS256 JWTs of a key made at start.
+ * with an error instead, described by deny_description if given; pkce=ignore
+ * plays a provider without PKCE, which ignores the challenge and the verifier.
+ * Tokens are RS256 JWTs of a key made at start.
  *
  * @return array{int, string, string}
  */
@@ -185,7 +187,7 @@ function oidcAuthorize(array $query, string $state): array
     file_put_contents("{$state}/oidc-code-{$code}.json", json_encode([
         'redirect_uri' => $redirect,
         'nonce' => $query['nonce'] ?? null,
-        'code_challenge' => $query['code_challenge'] ?? null,
+        'code_challenge' => ($query['pkce'] ?? null) === 'ignore' ? null : ($query['code_challenge'] ?? null),
         'user' => oidcUser($query, $email),
     ]));
 

@@ -120,6 +120,8 @@ final readonly class OidcClient
 
     /**
      * Client::exchange_code: the tokens for the code, with the verified claims of the ID token.
+     * The client's verifier is checked here in any case: towards the clients this server is the
+     * authorization server, and a provider may ignore PKCE. With SSO_PKCE the provider gets it too.
      *
      * @return array{stdClass, stdClass} The token response and the ID token claims
      *
@@ -127,11 +129,10 @@ final readonly class OidcClient
      */
     public function exchangeCode(string $code, string $clientVerifier, SsoAuth $auth): array
     {
+        self::checkClientVerifier($clientVerifier, $auth);
         $params = [['grant_type', 'authorization_code'], ['code', $code]];
         if ($this->config->bool('sso_pkce')) {
             $params[] = ['code_verifier', $clientVerifier];
-        } else {
-            self::checkClientVerifier($clientVerifier, $auth);
         }
         $params[] = ['redirect_uri', $this->config->string('sso_callback_path')];
 

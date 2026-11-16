@@ -126,6 +126,26 @@ class SsoProviderTest extends TestCase
     }
 
     /**
+     * Towards the clients this server is the authorization server: it checks
+     * the client's verifier against the challenge itself, with or without
+     * SSO_PKCE, and also when the provider ignores PKCE. A refused verifier
+     * leaves the code to the client that has the right one.
+     */
+    public function test_the_clients_verifier_is_checked_here(): void
+    {
+        foreach (['true', 'false'] as $pkce) {
+            $this->changeVaultwardenEnvironment(['SSO_PKCE' => $pkce, 'LOGIN_RATELIMIT_MAX_BURST' => '100']);
+            foreach ([[], ['pkce' => 'ignore']] as $provider) {
+                $code = $this->ssoCode(['email' => 'pkce@example.com', ...$provider]);
+                foreach (['', str_repeat('x', 64), substr(self::VERIFIER, 1)] as $verifier) {
+                    $this->login($code, $verifier)->assertStatus(400)->assertJsonPath('message', 'PKCE client challenge failed');
+                }
+                $this->login($code)->assertStatus(200);
+            }
+        }
+    }
+
+    /**
      * Vaultwarden be5d3ad9 and 6ed6921c: only SSO_DEBUG_TOKENS logs the
      * provider's tokens, and its errors are escaped.
      */
@@ -193,10 +213,10 @@ class SsoProviderTest extends TestCase
     /**
      * @return TestResponse<Response>
      */
-    private function login(string $code): TestResponse
+    private function login(string $code, string $verifier = self::VERIFIER): TestResponse
     {
         return $this->call('POST', '/identity/connect/token', [], [], [], ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'], http_build_query([
-            'grant_type' => 'authorization_code', 'code' => $code, 'code_verifier' => self::VERIFIER, 'client_id' => 'web',
+            'grant_type' => 'authorization_code', 'code' => $code, 'code_verifier' => $verifier, 'client_id' => 'web',
             'scope' => 'api offline_access', 'device_identifier' => 'b4e5c4a8-8c6b-4b1e-9d36-5a6f1f2f3f4f', 'device_name' => 'firefox', 'device_type' => '10']));
     }
 }

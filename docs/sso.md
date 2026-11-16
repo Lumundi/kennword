@@ -43,7 +43,7 @@ with the next request.
 | `SSO_CLIENT_SECRET` | | The client secret. `SSO_CLIENT_SECRET_FILE` reads it from a file. |
 | `SSO_SCOPES` | `email profile` | Scopes besides `openid`. Add `offline_access` where the provider issues refresh tokens only then. |
 | `SSO_AUTHORIZE_EXTRA_PARAMS` | | More parameters for the provider's login page, form encoded: `prompt=select_account&ui_locales=de`. |
-| `SSO_PKCE` | `true` | Sends the client's PKCE challenge to the provider. |
+| `SSO_PKCE` | `true` | Sends the client's PKCE challenge to the provider. Kennword checks the client's verifier itself either way. |
 | `SSO_SIGNUPS_ALLOWED` | `true` | New accounts at the first SSO login. `SIGNUPS_DOMAINS_WHITELIST`, if set, decides instead. |
 | `SSO_SIGNUPS_MATCH_EMAIL` | `true` | Links an existing account with a master password to the identity with the same address. |
 | `SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION` | `false` | Accepts tokens without `email_verified` for sign-ups and linking. |

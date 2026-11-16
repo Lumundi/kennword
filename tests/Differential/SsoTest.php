@@ -74,8 +74,9 @@ class SsoTest extends DifferentialTestCase
             $steps['back with an unknown state'] = $server->send('GET', '/identity/connect/oidc-signin?code=abc&state='.base64_encode('nobody'));
             $steps['back without anything'] = $server->send('GET', '/identity/connect/oidc-signin?state='.base64_encode('nobody'));
 
-            $code = self::ssoCode($server, $steps, 'wrong verifier', ['email' => 'sso-bob@example.com']);
-            $steps['wrong verifier login'] = self::login($server, $code, verifier: str_repeat('x', 64));
+            // A login with a wrong verifier is left out: Kennword refuses it itself (`PKCE client challenge
+            // failed`), Vaultwarden 1.37.5 leaves it to the provider with SSO_PKCE=true (docs/configuration.md).
+            // Vaultwarden's main checks it itself too since b12874bd.
 
             $code = self::ssoCode($server, $steps, 'denied', ['deny' => '1']);
             $steps['denied login'] = self::login($server, $code);

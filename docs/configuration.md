@@ -204,6 +204,9 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     allowed without `Access-Control-Allow-Credentials`: none of the login's steps sends a request with
     credentials from the provider's pages. Vaultwarden allows that origin with credentials on every path,
     the admin panel included, which matters when the provider runs on the same site as the vault.
+  - The SSO login checks the client's PKCE verifier against the stored challenge itself, also with
+    `SSO_PKCE=true`, where the verifier goes to the provider as well. Vaultwarden checks it only with
+    `SSO_PKCE=false` and otherwise relies on the provider, which may ignore PKCE.
 - **Development routes.** Vaultwarden's debug builds serve static files from the source tree at
   `/vw_static/`; release builds do not, and neither does Kennword.
 - **Caches.** Do not cache Laravel's configuration or routes (see
