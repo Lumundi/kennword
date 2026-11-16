@@ -199,6 +199,11 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     or address the collation still takes for another user's is refused (`Existing user with a similar
     identity or email`, or `Existing SSO user with a similar identity` once it is linked) instead of
     being linked or signed up. PostgreSQL and SQLite compare exactly anyway.
+  - Below the admin panel's path no response carries CORS headers, so no other origin passes the
+    preflight that the panel's JSON requests need. With SSO, the provider's origin (`SSO_AUTHORITY`) is
+    allowed without `Access-Control-Allow-Credentials`: none of the login's steps sends a request with
+    credentials from the provider's pages. Vaultwarden allows that origin with credentials on every path,
+    the admin panel included, which matters when the provider runs on the same site as the vault.
 - **Development routes.** Vaultwarden's debug builds serve static files from the source tree at
   `/vw_static/`; release builds do not, and neither does Kennword.
 - **Caches.** Do not cache Laravel's configuration or routes (see

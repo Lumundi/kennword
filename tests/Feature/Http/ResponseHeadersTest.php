@@ -87,4 +87,64 @@ class ResponseHeadersTest extends TestCase
             ->assertHeader('Access-Control-Allow-Credentials', 'true')
             ->assertHeaderMissing('Allow');
     }
+
+    /**
+     * The admin panel's JSON requests need a preflight, which no origin
+     * passes: below its path no response carries CORS headers, however the
+     * path is written.
+     */
+    public function test_the_admin_panel_answers_no_cross_origin_requests(): void
+    {
+        $this->changeVaultwardenEnvironment(['ADMIN_TOKEN' => 'admin-token', 'SSO_ENABLED' => 'true', 'SSO_AUTHORITY' => 'https://idp.example.com',
+            'SSO_CLIENT_ID' => 'vaultwarden', 'SSO_CLIENT_SECRET' => 'secret']);
+
+        foreach (['/admin', '/admin/', '/admin/users/00000000-0000-0000-0000-000000000000/disable', '/%61dmin/config', '/admin%2Fconfig'] as $path) {
+            foreach (['https://vault.example.com', 'https://idp.example.com'] as $origin) {
+                $preflight = $this->call('OPTIONS', $path, server: ['HTTP_ORIGIN' => $origin, 'HTTP_ACCESS_CONTROL_REQUEST_METHOD' => 'POST',
+                    'HTTP_ACCESS_CONTROL_REQUEST_HEADERS' => 'content-type']);
+                $preflight->assertStatus(200)->assertContent('');
+                $request = $this->call('POST', $path, server: ['HTTP_ORIGIN' => $origin, 'CONTENT_TYPE' => 'application/json'], content: '{}');
+                foreach ([$preflight, $request] as $response) {
+                    foreach (['Origin', 'Methods', 'Headers', 'Credentials'] as $header) {
+                        $response->assertHeaderMissing("Access-Control-Allow-{$header}");
+                    }
+                }
+            }
+        }
+
+        // Below a path of DOMAIN as well; elsewhere nothing changes.
+        $this->changeVaultwardenEnvironment(['DOMAIN' => 'https://vault.example.com/vault']);
+        $this->call('OPTIONS', '/vault/admin/config', server: ['HTTP_ORIGIN' => 'https://vault.example.com'])
+            ->assertHeaderMissing('Access-Control-Allow-Origin')->assertHeaderMissing('Access-Control-Allow-Credentials');
+        $this->call('OPTIONS', '/vault/api/accounts/profile', server: ['HTTP_ORIGIN' => 'https://vault.example.com'])
+            ->assertHeader('Access-Control-Allow-Origin', 'https://vault.example.com')->assertHeader('Access-Control-Allow-Credentials', 'true');
+        $this->call('OPTIONS', '/vault/administrator', server: ['HTTP_ORIGIN' => 'https://vault.example.com'])
+            ->assertHeader('Access-Control-Allow-Origin', 'https://vault.example.com');
+    }
+
+    /**
+     * The SSO provider's origin is allowed, but without credentials: the
+     * login goes from its pages back to the server by redirects only.
+     */
+    public function test_the_sso_providers_origin_gets_no_credentials(): void
+    {
+        $this->changeVaultwardenEnvironment(['SSO_ENABLED' => 'true', 'SSO_AUTHORITY' => 'https://idp.example.com',
+            'SSO_CLIENT_ID' => 'vaultwarden', 'SSO_CLIENT_SECRET' => 'secret']);
+        $preflight = static fn (string $origin): array => ['HTTP_ORIGIN' => $origin, 'HTTP_ACCESS_CONTROL_REQUEST_METHOD' => 'POST',
+            'HTTP_ACCESS_CONTROL_REQUEST_HEADERS' => 'content-type'];
+
+        $this->call('OPTIONS', '/identity/connect/token', server: $preflight('https://idp.example.com'))->assertStatus(200)
+            ->assertHeader('Access-Control-Allow-Origin', 'https://idp.example.com')
+            ->assertHeader('Access-Control-Allow-Methods', 'POST')
+            ->assertHeaderMissing('Access-Control-Allow-Credentials');
+        $this->get('/api/now', ['Origin' => 'https://idp.example.com'])
+            ->assertHeader('Access-Control-Allow-Origin', 'https://idp.example.com')->assertHeaderMissing('Access-Control-Allow-Credentials');
+        $this->call('OPTIONS', '/identity/connect/token', server: $preflight('https://vault.example.com'))
+            ->assertHeader('Access-Control-Allow-Credentials', 'true');
+
+        // Without SSO the origin is a stranger.
+        $this->changeVaultwardenEnvironment(['SSO_ENABLED' => 'false']);
+        $this->call('OPTIONS', '/identity/connect/token', server: $preflight('https://idp.example.com'))
+            ->assertHeaderMissing('Access-Control-Allow-Origin');
+    }
 }
