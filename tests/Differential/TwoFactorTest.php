@@ -365,6 +365,7 @@ class TwoFactorTest extends DifferentialTestCase
             $login = LoginTest::loginFields('2fa-duo@example.com');
             $password = ['masterPasswordHash' => 'client-hash'];
             $default = '<To use the global Duo keys, please leave these fields untouched>';
+            // The user's own keys name the fake's host, which is DUO_HOST's too: Kennword takes no other but Duo's own API hosts.
             $userKeys = ['host' => (string) getenv('VW_SERVICES_HOST'), 'clientId' => 'DIDIFFERENTIALUSER00', 'clientSecret' => self::duoSecret('DIDIFFERENTIALUSER00')];
             $steps = [];
 

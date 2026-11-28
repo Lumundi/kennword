@@ -69,6 +69,8 @@ What Kennword takes from it:
   `StaticStore` domain lists. The item limits of imports and bulk actions (`App\Support\ItemLimits`)
   take the numbers and messages of its `ImportCiphersController`, `CiphersController`,
   `StrictEmailAddressListAttribute` (invitations) and the public API's `OrganizationController`.
+  The hosts that a user's own Duo keys may name (`App\Auth\DuoHost`) follow its
+  `DuoUniversalTokenService`.
 - **Bitwarden clients** (<https://github.com/bitwarden/clients>, <https://github.com/bitwarden/android>,
   <https://github.com/bitwarden/ios>), by Bitwarden, Inc., GPL-3.0. These are the clients Kennword
   has to work with. None of their code is included.

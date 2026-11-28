@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\TwoFactor;
 
+use App\Auth\DuoHost;
 use App\Auth\Headers;
 use App\Auth\TwoFactorTokens;
 use App\Config\Config;
@@ -73,6 +74,10 @@ final readonly class DuoController
 
         $custom = ! self::emptyOrDefault($host) && ! self::emptyOrDefault($clientSecret) && ! self::emptyOrDefault($clientId);
         if ($custom) {
+            // Kennword: only Duo's own hosts, as Bitwarden's server takes them, or DUO_HOST's.
+            if (! DuoHost::allowed($host)) {
+                throw ApiError::message('Host is invalid.', logMessage: 'The Duo host is none of Duo\'s API hosts and not DUO_HOST');
+            }
             $keys = ['host' => $host, 'ik' => $clientId, 'sk' => $clientSecret];
             $stored = Json::encode($keys);
             try {
@@ -129,8 +134,28 @@ final readonly class DuoController
     {
         $user = User::findByMail($email);
         [$status, $keys] = $user === null ? ['global', self::global()] : self::userDuoData($user->uuid);
+        // Kennword: keys stored with another host are never used; the login does not offer them.
+        if ($keys !== null && $status === 'user' && ! DuoHost::allowed($keys['host'])) {
+            $keys = null;
+        }
 
         return ($status === 'disabled' ? null : $keys) ?? throw ApiError::message("Can't fetch Duo Keys");
+    }
+
+    /**
+     * The keys of the user's own that a Duo method stores (DuoData), or
+     * null when it stores none and uses the global ones.
+     *
+     * @return array{host: string, ik: string, sk: string}|null
+     */
+    public static function storedKeys(string $data): ?array
+    {
+        [$ok, $value] = JsonValue::decode($data);
+        if ($ok && $value instanceof stdClass && is_string($value->host ?? null) && is_string($value->ik ?? null) && is_string($value->sk ?? null)) {
+            return ['host' => $value->host, 'ik' => $value->ik, 'sk' => $value->sk];
+        }
+
+        return null;
     }
 
     /**
@@ -169,9 +194,9 @@ final readonly class DuoController
      */
     private static function toUserDuoData(TwoFactor $twoFactor): array
     {
-        [$ok, $value] = JsonValue::decode($twoFactor->data);
-        if ($ok && $value instanceof stdClass && is_string($value->host ?? null) && is_string($value->ik ?? null) && is_string($value->sk ?? null)) {
-            return ['user', ['host' => $value->host, 'ik' => $value->ik, 'sk' => $value->sk]];
+        $keys = self::storedKeys($twoFactor->data);
+        if ($keys !== null) {
+            return ['user', $keys];
         }
         $global = self::global();
 

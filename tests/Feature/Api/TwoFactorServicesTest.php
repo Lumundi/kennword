@@ -5,15 +5,19 @@ namespace Tests\Feature\Api;
 use App\Auth\AuthMethod;
 use App\Auth\Jwt;
 use App\Auth\LoginClaims;
+use App\Http\Json;
 use App\Models\Device;
+use App\Models\TwoFactor;
 use App\Models\TwoFactorDuoContext;
 use App\Models\User;
+use App\Support\DnsResolver;
 use App\Support\Random;
 use Illuminate\Http\Response;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Concerns\UsesVaultwardenDatabase;
+use Tests\Fakes\DnsResolverFake;
 use Tests\TestCase;
 
 /**
@@ -155,6 +159,51 @@ class TwoFactorServicesTest extends TestCase
         TwoFactorDuoContext::store('expired', 'judy@example.com', 'nonce', -1);
         TwoFactorDuoContext::purgeExpired();
         $this->assertNull(TwoFactorDuoContext::findByState('expired'));
+    }
+
+    /**
+     * Kennword: keys of the user's own name one of Duo's API hosts or the
+     * host of DUO_HOST; other hosts are neither contacted nor stored, and a
+     * method stored with one (by Vaultwarden, say) is not offered at login.
+     */
+    #[DataProvider('drivers')]
+    public function test_duo_keys_of_the_users_own_name_duos_hosts(string $driver): void
+    {
+        $this->signUp($driver);
+        $client = 'DIFEATURETESTUSER000';
+        $keys = ['clientId' => $client, 'clientSecret' => substr(hash('sha256', 'duo:'.$client), 0, 40)];
+        $activate = fn (string $host): TestResponse => $this->putJson('/api/two-factor/duo', ['host' => $host, ...$keys,
+            'userVerificationToken' => $this->postJson('/api/two-factor/get-duo', ['masterPasswordHash' => 'client-hash'], $this->session)->json('userVerificationToken')],
+            $this->session);
+        // A host that takes connections and never answers.
+        $silent = stream_socket_server('tcp://127.0.0.1:0');
+        $this->assertNotFalse($silent);
+        $silentHost = (string) stream_socket_get_name($silent, false);
+
+        foreach ([$silentHost, '127.0.0.1', 'api-1234abcd.duosecurity.com:443', 'api-1234abcd.duosecurity.com/auth', "user@{$silentHost}"] as $host) {
+            $activate($host)->assertStatus(400)->assertJsonPath('message', 'Host is invalid.');
+        }
+        $user = User::findByMail('judy@example.com');
+        $this->assertNotNull($user);
+        $this->assertTrue(TwoFactor::findByUser($user->uuid)->isEmpty());
+
+        // Duo's own hosts pass; this one resolves to nothing here.
+        $this->app->instance(DnsResolver::class, new DnsResolverFake([]));
+        $activate('api-1234abcd.duosecurity.com')->assertStatus(400)->assertJsonPath('message', 'Failed to validate Duo credentials');
+
+        // So does DUO_HOST's, which the global keys reach anyway.
+        $activate(self::$host)->assertStatus(200)->assertJsonPath('duo.clientId', 'DIFE************');
+        $this->get('/api/two-factor', $this->session)->assertJsonCount(1, 'data');
+        $this->login()->assertStatus(400)->assertJsonPath('TwoFactorProviders', ['2']);
+
+        $method = TwoFactor::findByUserAndType($user->uuid, TwoFactor::TYPE_DUO);
+        $this->assertNotNull($method);
+        $method->data = Json::encode(['host' => $silentHost, 'ik' => $client, 'sk' => $keys['clientSecret']]);
+        $method->save();
+        $this->get('/api/two-factor', $this->session)->assertJsonCount(0, 'data');
+        $this->login()->assertStatus(400)->assertJsonPath('message', 'No enabled and usable two factor providers are available for this account');
+        $this->assertFalse(@stream_socket_accept($silent, 0));
+        fclose($silent);
     }
 
     private function signUp(string $driver): void

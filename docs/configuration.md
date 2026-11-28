@@ -232,6 +232,13 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
   - The SSO login checks the client's PKCE verifier against the stored challenge itself, also with
     `SSO_PKCE=true`, where the verifier goes to the provider as well. Vaultwarden checks it only with
     `SSO_PKCE=false` and otherwise relies on the provider, which may ignore PKCE.
+  - Duo keys of a user's own (`PUT /api/two-factor/duo`) must name one of Duo's API hosts,
+    `api-….duosecurity.com` or `api-….duofederal.com`, without port or path, as Bitwarden's server asks,
+    or the host of `DUO_HOST`; others are refused with `Host is invalid.` before anything is sent to
+    them. A Duo method stored with another host, by Vaultwarden for example, is neither offered at login
+    nor listed; an account whose only method it is answers like one whose methods the server cannot
+    check, until the user or the admin panel removes it. The global keys of `DUO_HOST` are not checked.
+    Vaultwarden takes any host.
   - The policies an invitation shows before the invited person has an account
     (`/api/organizations/{id}/policies/token`) are only those that are on, and only for a pending
     invitation of the user the token names (otherwise `Organization not found`), as in Vaultwarden's

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\TwoFactor;
 
+use App\Auth\DuoHost;
 use App\Auth\Headers;
 use App\Config\Config;
 use App\Http\ApiError;
@@ -72,7 +73,7 @@ final readonly class TwoFactorController
         return match ($type) {
             TwoFactor::TYPE_AUTHENTICATOR, TwoFactor::TYPE_RECOVERY_CODE => true,
             TwoFactor::TYPE_EMAIL => $config->bool('_enable_email_2fa'),
-            TwoFactor::TYPE_DUO, TwoFactor::TYPE_ORGANIZATION_DUO => self::hasDuoData($data) || self::hasGlobalDuoCredentials(),
+            TwoFactor::TYPE_DUO, TwoFactor::TYPE_ORGANIZATION_DUO => self::hasAllowedDuoHost($data) && (self::hasDuoData($data) || self::hasGlobalDuoCredentials()),
             TwoFactor::TYPE_YUBIKEY => $config->bool('_enable_yubico') && $config->optionalString('yubico_client_id') !== null && $config->optionalString('yubico_secret_key') !== null,
             TwoFactor::TYPE_WEBAUTHN => $config->isWebauthn2faSupported(),
             TwoFactor::TYPE_REMEMBER => ! $config->bool('disable_2fa_remember'),
@@ -125,6 +126,17 @@ final readonly class TwoFactorController
         }
 
         return true;
+    }
+
+    /**
+     * Kennword: keys of the user's own must name one of Duo's hosts or
+     * DUO_HOST's, or the method cannot be used (App\Auth\DuoHost).
+     */
+    private static function hasAllowedDuoHost(?string $data): bool
+    {
+        $keys = $data === null ? null : DuoController::storedKeys($data);
+
+        return $keys === null || DuoHost::allowed($keys['host']);
     }
 
     private static function hasGlobalDuoCredentials(): bool
