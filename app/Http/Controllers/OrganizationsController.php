@@ -319,6 +319,8 @@ final readonly class OrganizationsController
         $collectionIds = $body->stringList('collectionIds');
         $groups = array_map(self::collectionAccessData(...), $body->objectList('groups'));
         $users = array_map(self::collectionAccessData(...), $body->objectList('users'));
+        // Kennword: at most as many collections as the web vault selects.
+        ItemLimits::checkBulk(count($collectionIds), 'select', noun: 'collections');
 
         Organization::findByUuid($orgId) ?? throw ApiError::message("Can't find organization details");
         self::validateGroups($orgId, $groups);
@@ -380,6 +382,8 @@ final readonly class OrganizationsController
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $collectionIds = Body::json($request)->stringList('ids');
+        // Kennword: at most as many collections as the web vault selects, counted as sent.
+        ItemLimits::checkBulk(count($collectionIds), 'delete', noun: 'collections');
 
         // ManagerHeaders::from_loose
         foreach ($collectionIds as $collectionId) {
@@ -858,10 +862,15 @@ final readonly class OrganizationsController
     {
         $body = Body::json($request);
         $orgId = $body->string('organizationId');
-        // HashSets: each id once.
-        $cipherIds = array_values(array_unique($body->stringList('cipherIds')));
-        $collectionIds = array_values(array_unique($body->stringList('collectionIds')));
+        $cipherIds = $body->stringList('cipherIds');
+        $collectionIds = $body->stringList('collectionIds');
         $remove = $body->bool('removeCollections');
+        // Kennword: at most as many items and collections as the web vault selects, counted as sent.
+        ItemLimits::checkBulk(count($cipherIds), 'select');
+        ItemLimits::checkBulk(count($collectionIds), 'select', noun: 'collections');
+        // HashSets: each id once.
+        $cipherIds = array_values(array_unique($cipherIds));
+        $collectionIds = array_values(array_unique($collectionIds));
 
         Membership::findConfirmedByUserAndOrg($headers->user->uuid, $orgId)
             ?? throw ApiError::message('You need to be a Member of the Organization to call this endpoint');

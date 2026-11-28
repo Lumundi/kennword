@@ -27,6 +27,9 @@ class ItemLimitsTest extends TestCase
 
         $this->assertPasses(static fn () => ItemLimits::checkBulk(500, 'move'));
         $this->assertRefused('You can only move up to 500 items at a time.', static fn () => ItemLimits::checkBulk(501, 'move'));
+        // Kennword: other lists of a bulk action take the same limit.
+        $this->assertPasses(static fn () => ItemLimits::checkBulk(500, 'select', noun: 'collections'));
+        $this->assertRefused('You can only select up to 500 collections at a time.', static fn () => ItemLimits::checkBulk(501, 'select', noun: 'collections'));
     }
 
     public function test_the_numbers_of_items_are_settings(): void

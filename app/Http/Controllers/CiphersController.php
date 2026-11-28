@@ -175,6 +175,7 @@ final readonly class CiphersController
         $body = Body::json($request);
         $data = CipherData::fromFields($body->object('cipher', 'Cipher'));
         $collectionIds = $body->stringList('collectionIds', 'CollectionIds');
+        self::checkCollectionCount($collectionIds);
 
         if ($data->encryptedFor !== $headers->user->uuid) {
             throw ApiError::message('Invalid user cipher', 422);
@@ -263,6 +264,7 @@ final readonly class CiphersController
         $body = Body::json($request);
         $data = CipherData::fromFields($body->object('cipher', 'Cipher'));
         $collectionIds = $body->stringList('collectionIds', 'CollectionIds');
+        self::checkCollectionCount($collectionIds);
 
         if ($data->organizationId === null) {
             throw ApiError::message('Cipher OrganizationId is required.');
@@ -301,6 +303,7 @@ final readonly class CiphersController
         }
         // Bitwarden's PutShareMany has no limit; its web vault selects at most 500 items.
         ItemLimits::checkBulk(count($ciphers), 'share');
+        self::checkCollectionCount($collectionIds);
         // Vaultwarden 5ad0c6d4, after the pin: only the user's own ciphers, all checked before anything is written.
         $owned = Cipher::findOwnedByUser($headers->user->uuid)->pluck('uuid')->all();
         foreach ($ciphers as $cipher) {
@@ -1354,6 +1357,19 @@ final readonly class CiphersController
             '', 'on', 'true', 'yes' => true,
             default => throw new HttpStatus(404, 'Query field is not a bool.'),
         };
+    }
+
+    /**
+     * Kennword: the collections a cipher is shared into, as many as a bulk
+     * action takes. Upstream links each id as often as it is sent.
+     *
+     * @param  list<string>  $collectionIds
+     *
+     * @throws ApiError
+     */
+    private static function checkCollectionCount(array $collectionIds): void
+    {
+        ItemLimits::checkBulk(count($collectionIds), 'select', noun: 'collections');
     }
 
     /**

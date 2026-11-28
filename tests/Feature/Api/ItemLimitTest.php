@@ -11,6 +11,8 @@ use App\Models\Folder;
 use App\Models\OrgCollection;
 use App\Models\User;
 use App\Support\Random;
+use Closure;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Concerns\UsesVaultwardenDatabase;
@@ -127,11 +129,41 @@ class ItemLimitTest extends TestCase
             ->assertStatus(400)->assertJsonPath('message', 'You can only restore up to 500 items at a time.');
     }
 
+    public function test_lists_of_collections_take_the_bulk_limit(): void
+    {
+        $org = $this->organization();
+        $personal = $this->create('2.personal');
+        $inOrg = [...$this->cipher('2.shared'), 'organizationId' => $org];
+        $ids = static fn (int $count): array => array_map(static fn (): string => Random::uuid(), range(1, $count));
+
+        foreach ([
+            // Ciphers into collections of the organization.
+            ['POST', '/api/ciphers/bulk-collections', static fn (int $n): array => ['organizationId' => $org, 'cipherIds' => $ids($n), 'collectionIds' => [],
+                'removeCollections' => false], 'You can only select up to %d items at a time.'],
+            ['POST', '/api/ciphers/bulk-collections', static fn (int $n): array => ['organizationId' => $org, 'cipherIds' => [], 'collectionIds' => $ids($n),
+                'removeCollections' => true], 'You can only select up to %d collections at a time.'],
+            ['POST', '/api/ciphers/create', static fn (int $n): array => ['cipher' => $inOrg, 'collectionIds' => $ids($n)],
+                'You can only select up to %d collections at a time.'],
+            ['PUT', "/api/ciphers/{$personal}/share", static fn (int $n): array => ['cipher' => $inOrg, 'collectionIds' => $ids($n)],
+                'You can only select up to %d collections at a time.'],
+            ['PUT', '/api/ciphers/share', static fn (int $n): array => ['ciphers' => [[...$inOrg, 'id' => $personal]], 'collectionIds' => $ids($n)],
+                'You can only select up to %d collections at a time.'],
+            // Collections of the organization.
+            ['DELETE', "/api/organizations/{$org}/collections", static fn (int $n): array => ['ids' => $ids($n)],
+                'You can only delete up to %d collections at a time.'],
+            ['POST', "/api/organizations/{$org}/collections/bulk-access", static fn (int $n): array => ['collectionIds' => $ids($n), 'groups' => [], 'users' => []],
+                'You can only select up to %d collections at a time.'],
+        ] as [$method, $path, $body, $message]) {
+            $this->assertLimited($method, $path, $body, $message);
+        }
+        // Nothing was linked or created on the way.
+        $this->assertSame(1, Cipher::query()->count());
+        $this->assertSame(1, OrgCollection::findByOrganization($org)->count());
+    }
+
     public function test_an_organization_import_is_limited(): void
     {
-        $org = $this->postJson('/api/organizations', ['billingEmail' => 'billing@example.com', 'collectionName' => '2.first',
-            'key' => '4.owner-key', 'name' => '2.org', 'planType' => 0], $this->auth)->assertStatus(200)->json('id');
-        $this->assertIsString($org);
+        $org = $this->organization();
         $import = fn (int $ciphers = 0, int $collections = 0, int $relationships = 0, int $folders = 0, int $folderRelationships = 0): TestResponse => $this->postJson(
             "/api/ciphers/import-organization?organizationId={$org}", [
                 'ciphers' => array_map(fn (int $i): array => [...$this->cipher("2.item{$i}"), 'organizationId' => $org], $ciphers > 0 ? range(1, $ciphers) : []),
@@ -154,6 +186,64 @@ class ItemLimitTest extends TestCase
         $this->assertSame(0, Cipher::findByOrg($org)->count());
         $import(ciphers: 2, collections: 2, relationships: 4, folderRelationships: 4)->assertStatus(200);
         $this->assertSame(2, Cipher::findByOrg($org)->count());
+    }
+
+    /**
+     * The route refuses one item more than BULK_ITEM_LIMIT before it looks at
+     * any of them, by default and when set, and takes as many as the limit.
+     *
+     * @param  Closure(int): array<string, mixed>  $body  A body with this many items
+     * @param  string  $message  With %d for the limit
+     */
+    private function assertLimited(string $method, string $path, Closure $body, string $message): void
+    {
+        $route = "{$method} {$path}";
+        config(['vaultwarden.item_limits.bulk' => null]);
+        $this->json($method, $path, $body(501), $this->auth)->assertStatus(400)->assertJsonPath('message', sprintf($message, 500));
+        $this->assertNotSame(sprintf($message, 500), self::message($this->json($method, $path, $body(500), $this->auth)), $route);
+
+        config(['vaultwarden.item_limits.bulk' => '2']);
+        $this->json($method, $path, $body(3), $this->auth)->assertStatus(400)->assertJsonPath('message', sprintf($message, 2));
+        // As many queries for three items as for thirty: none of them was looked up.
+        $this->assertSame($this->queries(fn () => $this->json($method, $path, $body(3), $this->auth)),
+            $this->queries(fn () => $this->json($method, $path, $body(30), $this->auth)), $route);
+        $this->assertNotSame(sprintf($message, 2), self::message($this->json($method, $path, $body(2), $this->auth)), $route);
+        config(['vaultwarden.item_limits.bulk' => null]);
+    }
+
+    /**
+     * The error message of a response, if it has one.
+     *
+     * @param  TestResponse<Response>  $response
+     */
+    private static function message(TestResponse $response): mixed
+    {
+        $body = json_decode((string) $response->getContent(), true);
+
+        return is_array($body) ? $body['message'] ?? null : null;
+    }
+
+    /**
+     * How many database queries the request makes.
+     */
+    private function queries(Closure $request): int
+    {
+        $connection = DB::connection('vaultwarden');
+        $connection->flushQueryLog();
+        $connection->enableQueryLog();
+        $request();
+        $connection->disableQueryLog();
+
+        return count($connection->getQueryLog());
+    }
+
+    private function organization(): string
+    {
+        $org = $this->postJson('/api/organizations', ['billingEmail' => 'billing@example.com', 'collectionName' => '2.first',
+            'key' => '4.owner-key', 'name' => '2.org', 'planType' => 0], $this->auth)->assertStatus(200)->json('id');
+        $this->assertIsString($org);
+
+        return $org;
     }
 
     /**

@@ -57,16 +57,20 @@ final class ItemLimits
 
     /**
      * A bulk action on items, named as in the message: "delete", "restore", ...
+     * Lists of other things a request acts on at once (collections, members)
+     * take the same limit; Bitwarden has none for them, its web vault selects
+     * at most 500.
      *
      * @param  string  $advice  Added to the message, as Bitwarden does for deleting for good
+     * @param  string  $noun  What the request acts on, in the plural
      *
      * @throws ApiError
      */
-    public static function checkBulk(int $items, string $action, string $advice = ''): void
+    public static function checkBulk(int $items, string $action, string $advice = '', string $noun = 'items'): void
     {
         $limit = self::limit('bulk');
         if ($limit > 0 && $items > $limit) {
-            throw ApiError::message("You can only {$action} up to {$limit} items at a time.{$advice}");
+            throw ApiError::message("You can only {$action} up to {$limit} {$noun} at a time.{$advice}");
         }
     }
 
