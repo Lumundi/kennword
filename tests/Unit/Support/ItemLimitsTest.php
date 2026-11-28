@@ -30,6 +30,9 @@ class ItemLimitsTest extends TestCase
         // Kennword: other lists of a bulk action take the same limit.
         $this->assertPasses(static fn () => ItemLimits::checkBulk(500, 'select', noun: 'collections'));
         $this->assertRefused('You can only select up to 500 collections at a time.', static fn () => ItemLimits::checkBulk(501, 'select', noun: 'collections'));
+
+        $this->assertPasses(static fn () => ItemLimits::checkInvites(20));
+        $this->assertRefused('You can only submit up to 20 emails at a time.', static fn () => ItemLimits::checkInvites(21));
     }
 
     public function test_the_numbers_of_items_are_settings(): void
@@ -42,12 +45,16 @@ class ItemLimitsTest extends TestCase
         $this->assertPasses(static fn () => ItemLimits::checkOrganizationImport(10, 2000, 20, 2000, 20));
         $this->assertRefused('You cannot import this much data at once.', static fn () => ItemLimits::checkOrganizationImport(0, 0, 21, 0, 0));
         $this->assertRefused('You can only restore up to 10 items at a time.', static fn () => ItemLimits::checkBulk(11, 'restore'));
+        // Bitwarden's 20 addresses follow no setting.
+        $this->assertPasses(static fn () => ItemLimits::checkInvites(20));
+        $this->assertRefused('You can only submit up to 20 emails at a time.', static fn () => ItemLimits::checkInvites(21));
 
         // 0 lifts every limit of its kind.
         config(['vaultwarden.item_limits' => ['import' => '0', 'org_import' => 0, 'bulk' => '0']]);
         $this->assertPasses(static fn () => ItemLimits::checkImport(PHP_INT_MAX, PHP_INT_MAX, PHP_INT_MAX));
         $this->assertPasses(static fn () => ItemLimits::checkOrganizationImport(PHP_INT_MAX, PHP_INT_MAX, PHP_INT_MAX, PHP_INT_MAX, PHP_INT_MAX));
         $this->assertPasses(static fn () => ItemLimits::checkBulk(PHP_INT_MAX, 'delete'));
+        $this->assertPasses(static fn () => ItemLimits::checkInvites(PHP_INT_MAX));
 
         // Like Vaultwarden's settings, a value that is no unsigned 32-bit number counts as unset.
         foreach (['many', '-1', ' 10', '4294967296', '', true, -1] as $value) {

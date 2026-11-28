@@ -25,6 +25,13 @@ final class ItemLimits
      */
     public const int FOLDERS = 2000;
 
+    /**
+     * Addresses of one invitation, as on all of Bitwarden's servers, its
+     * self-hosted one included (StrictEmailAddressListAttribute). No setting
+     * of its own: it goes when the bulk limit is lifted.
+     */
+    public const int INVITES = 20;
+
     private const string TOO_MUCH = 'You cannot import this much data at once.';
 
     /**
@@ -71,6 +78,18 @@ final class ItemLimits
         $limit = self::limit('bulk');
         if ($limit > 0 && $items > $limit) {
             throw ApiError::message("You can only {$action} up to {$limit} {$noun} at a time.{$advice}");
+        }
+    }
+
+    /**
+     * POST /api/organizations/{org_id}/users/invite: 20 addresses.
+     *
+     * @throws ApiError
+     */
+    public static function checkInvites(int $emails): void
+    {
+        if (self::limit('bulk') > 0 && $emails > self::INVITES) {
+            throw ApiError::message('You can only submit up to '.self::INVITES.' emails at a time.');
         }
     }
 

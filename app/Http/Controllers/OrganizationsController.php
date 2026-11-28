@@ -502,6 +502,8 @@ final readonly class OrganizationsController
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
         $emails = $body->stringList('emails');
+        // Kennword: as many addresses as Bitwarden's servers take.
+        ItemLimits::checkInvites(count($emails));
         $groups = $body->stringList('groups');
         $rawType = self::rawType($body);
         $collectionsField = $body->value('collections');

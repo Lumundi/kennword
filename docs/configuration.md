@@ -178,6 +178,10 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     time.`). `IMPORT_ITEM_LIMIT`, `ORG_IMPORT_ITEM_LIMIT` and `BULK_ITEM_LIMIT`, settings of Kennword's,
     change the numbers of items (the assignments follow them, folders and collections stay at 2000);
     `0` lifts a limit. Vaultwarden and Bitwarden's self-hosted server have no such limits.
+  - An invitation (`POST /api/organizations/{id}/users/invite`) names at most 20 addresses, as on all
+    of Bitwarden's servers, its self-hosted one included; more are refused with `You can only submit
+    up to 20 emails at a time.` The number follows no setting, and `BULK_ITEM_LIMIT=0` lifts it too.
+    Vaultwarden takes any number.
   - The session cookie of the admin panel is marked `Secure` whenever `DOMAIN` is an `https://`
     address, also behind a proxy that does not send `X-Forwarded-Proto: https`. Vaultwarden marks it
     only when the request says it came over HTTPS (that header, or TLS of its own).

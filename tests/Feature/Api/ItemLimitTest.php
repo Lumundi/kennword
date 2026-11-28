@@ -182,6 +182,29 @@ class ItemLimitTest extends TestCase
         $this->assertSame(1, Membership::query()->where('org_uuid', $org)->count());
     }
 
+    public function test_an_invitation_takes_as_many_addresses_as_bitwardens(): void
+    {
+        $org = $this->organization();
+        $invite = fn (int $count, int $from = 0): TestResponse => $this->postJson("/api/organizations/{$org}/users/invite", [
+            'emails' => array_map(static fn (int $i): string => "invited{$i}@example.com", range($from + 1, $from + $count)),
+            'groups' => [], 'type' => 2, 'accessAll' => false, 'collections' => []], $this->auth);
+        $message = 'You can only submit up to 20 emails at a time.';
+
+        $invite(21)->assertStatus(400)->assertJsonPath('message', $message);
+        // As many queries for 21 addresses as for 210: none of them was looked up.
+        $this->assertSame($this->queries(static fn () => $invite(21)), $this->queries(static fn () => $invite(210)));
+        $this->assertSame(1, Membership::query()->where('org_uuid', $org)->count());
+        $invite(20)->assertStatus(200);
+        $this->assertSame(21, Membership::query()->where('org_uuid', $org)->count());
+
+        // The bulk limit does not change it, lifting it lifts this one too.
+        config(['vaultwarden.item_limits.bulk' => '1000']);
+        $invite(21, 100)->assertStatus(400)->assertJsonPath('message', $message);
+        config(['vaultwarden.item_limits.bulk' => '0']);
+        $invite(21, 100)->assertStatus(200);
+        $this->assertSame(42, Membership::query()->where('org_uuid', $org)->count());
+    }
+
     public function test_an_organization_import_is_limited(): void
     {
         $org = $this->organization();
