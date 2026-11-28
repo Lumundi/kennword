@@ -43,6 +43,7 @@ class BasicsTest extends DifferentialTestCase
         yield 'encoded script name before admin' => ['GET', '/index%2Ephp/admin', []];
         yield 'script name before the api' => ['GET', '/index.php/api/now', ['Accept' => 'application/json']];
         yield 'script name alone' => ['GET', '/index.php', []];
+        yield 'folder of the script before admin' => ['GET', '/public/admin', []];
         yield 'method override in the query' => ['POST', '/api/accounts?_method=DELETE', ['Accept' => 'application/json']];
         yield 'method override header' => ['POST', '/api/accounts', ['X-HTTP-Method-Override' => 'DELETE', 'Accept' => 'application/json']];
     }

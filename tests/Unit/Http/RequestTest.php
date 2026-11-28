@@ -45,6 +45,30 @@ class RequestTest extends TestCase
         $this->assertSame('/INDEX.PHP/admin', Request::create('/INDEX.PHP/admin', server: $script)->getPathInfo());
     }
 
+    public function test_the_folder_of_the_script_stays_part_of_the_path(): void
+    {
+        // Where the web server serves the installation folder, it runs public/index.php for /public/admin directly.
+        $public = ['SCRIPT_NAME' => '/public/index.php', 'SCRIPT_FILENAME' => '/var/www/kennword/public/index.php'];
+        $this->assertSame('/admin', LaravelRequest::create('/public/admin', server: $public)->getPathInfo());
+
+        foreach (['/public/admin', '/%70ublic/admin', '/publi%63/admin', '/public/api/alive', '/public/'] as $path) {
+            $this->assertSame($path, Request::create($path, server: $public)->getPathInfo(), $path);
+            $this->assertSame('', Request::create($path, server: $public)->getBaseUrl(), $path);
+        }
+        // On a file system that ignores case, the script name is spelled like the request.
+        foreach (['/Public', '/PUBLIC'] as $folder) {
+            $script = ['SCRIPT_NAME' => "{$folder}/index.php", 'SCRIPT_FILENAME' => '/var/www/kennword/public/index.php'];
+            $this->assertSame("{$folder}/admin", Request::create("{$folder}/admin", server: $script)->getPathInfo());
+        }
+
+        // The rewritten paths and those below a path in DOMAIN keep working.
+        $this->assertSame('/admin', Request::create('/admin', server: $public)->getPathInfo());
+        $this->assertSame('/', Request::create('/', server: $public)->getPathInfo());
+        $vault = ['SCRIPT_NAME' => '/vault/index.php', 'SCRIPT_FILENAME' => '/var/www/kennword/public/index.php'];
+        $this->assertSame('/vault/api/alive', Request::create('/vault/api/alive', server: $vault)->getPathInfo());
+        $this->assertSame('/vault/public/admin', Request::create('/vault/public/admin', server: $vault)->getPathInfo());
+    }
+
     public function test_only_a_leading_form_field_overrides_the_method(): void
     {
         $form = ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'];
