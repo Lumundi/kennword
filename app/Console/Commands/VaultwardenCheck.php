@@ -183,8 +183,8 @@ class VaultwardenCheck extends Command
         }
 
         $key = $config->absolutePath($config->privateRsaKey());
-        if (! is_file($key)) {
-            $this->warning('RSA key', 'missing', 'A new key is made, and every client has to log in again. Copy rsa_key.pem from Vaultwarden to keep them logged in.');
+        if (! is_file($key) || @filesize($key) === 0) {
+            $this->warning('RSA key', is_file($key) ? 'empty' : 'missing', 'A new key is made, and every client has to log in again. Copy rsa_key.pem from Vaultwarden to keep them logged in.');
         } else {
             $private = is_readable($key) ? openssl_pkey_get_private((string) file_get_contents($key)) : false;
             $details = $private === false ? false : openssl_pkey_get_details($private);

@@ -63,7 +63,9 @@ final class RsaKeys
     }
 
     /**
-     * The PEM file as stored, created with a new 2048-bit key when missing.
+     * The PEM file as stored, created with a new 2048-bit key when missing or
+     * empty, as a first start that stopped between creating the file and
+     * writing it leaves it. A file that cannot be read is never replaced.
      */
     private function pem(): string
     {
@@ -72,17 +74,21 @@ final class RsaKeys
         }
 
         $path = $this->path();
-        $pem = is_file($path) ? file_get_contents($path) : false;
-        if ($pem === false) {
-            $pem = self::generate();
-            // Exclusive creation, so concurrent first requests agree on one key. Whoever reads it can sign
-            // tokens for every account, so only its owner may.
-            if (! PrivateFile::create($path, $pem)) {
-                $pem = file_get_contents($path) ?: throw new RuntimeException("Cannot create the private key {$path}.");
+        // Whoever reads the key can sign tokens for every account, so only its owner may. The key is always
+        // read back from the file, so that concurrent first requests agree on the one that got there.
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            clearstatcache(true, $path);
+            $pem = @file_get_contents($path);
+            if (is_string($pem) && $pem !== '') {
+                return $this->pem = $pem;
             }
+            if ($pem === false && (file_exists($path) || is_link($path))) {
+                throw new RuntimeException("Cannot read the private key {$path}.");
+            }
+            $pem === false ? PrivateFile::create($path, self::generate()) : PrivateFile::replaceEmpty($path, self::generate());
         }
 
-        return $this->pem = $pem;
+        throw new RuntimeException("Cannot create the private key {$path}.");
     }
 
     private function path(): string

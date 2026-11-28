@@ -14,6 +14,8 @@ final class PrivateFile
     /**
      * Creates the file with the contents unless it exists. False when it
      * existed already, or could not be created or written (then it is gone).
+     * The file is locked while it is written, so that replaceEmpty() waits
+     * for its contents.
      */
     public static function create(string $path, string $contents = ''): bool
     {
@@ -21,15 +23,58 @@ final class PrivateFile
         if ($handle === false) {
             return false;
         }
+        @flock($handle, LOCK_EX);
         // Before anything is written, so the contents are never readable by others.
         @chmod($path, self::MODE);
-        $written = @fwrite($handle, $contents) === strlen($contents);
+        $written = @fwrite($handle, $contents) === strlen($contents) && @fflush($handle);
         fclose($handle);
         if (! $written) {
             @unlink($path);
         }
 
         return $written;
+    }
+
+    /**
+     * Replaces an empty file with one that holds the contents, in one step,
+     * as create() would have made it. A file that create() is still writing
+     * is waited for and kept, and of several callers that find the same
+     * empty file, the first replaces it and the others find it replaced.
+     * True when this call replaced it.
+     */
+    public static function replaceEmpty(string $path, string $contents): bool
+    {
+        $handle = @fopen($path, 'r');
+        if ($handle === false) {
+            return false;
+        }
+
+        try {
+            if (! @flock($handle, LOCK_EX)) {
+                return false;
+            }
+            clearstatcache(true, $path);
+            $locked = fstat($handle);
+            $current = @lstat($path);
+            if ($locked === false || $current === false || $locked['size'] !== 0
+                || $locked['ino'] !== $current['ino'] || $locked['dev'] !== $current['dev']) {
+                return false;
+            }
+
+            $temporary = $path.'.'.bin2hex(random_bytes(8)).'.tmp';
+            if (! self::create($temporary, $contents)) {
+                return false;
+            }
+            if (! @rename($temporary, $path)) {
+                @unlink($temporary);
+
+                return false;
+            }
+
+            return true;
+        } finally {
+            fclose($handle);
+        }
     }
 
     /**

@@ -9,6 +9,7 @@ use App\Config\Config;
 use App\Http\ApiError;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Tests\Attributes\Parity;
 
 /**
@@ -59,6 +60,68 @@ class JwtTest extends TestCase
         $token = $this->jwt->encode($this->claims());
         $this->assertSame($this->claims(), (new Jwt(new RsaKeys($config), $config))->decode($token, JwtIssuer::Admin, self::NOW));
         $this->assertSame($pem, file_get_contents("{$this->base}/data/rsa_key.pem"));
+    }
+
+    /**
+     * An empty key file, as a first start that stopped between creating the
+     * file and writing it leaves behind, is replaced with a new key.
+     */
+    public function test_an_empty_key_file_is_replaced(): void
+    {
+        $file = "{$this->base}/data/rsa_key.pem";
+        touch($file);
+        chmod($file, 0644);
+
+        $details = openssl_pkey_get_details($this->keys->privateKey());
+        $this->assertIsArray($details);
+        $this->assertSame(2048, $details['bits']);
+        clearstatcache();
+        $this->assertStringStartsWith("-----BEGIN RSA PRIVATE KEY-----\n", (string) file_get_contents($file));
+        $this->assertSame(0600, fileperms($file) & 0777);
+        $this->assertSame(['rsa_key.pem'], array_values(array_diff(scandir("{$this->base}/data") ?: [], ['.', '..'])));
+    }
+
+    /**
+     * A key file that a concurrent first start has created and still writes
+     * is empty for a moment; its key is waited for, not replaced.
+     */
+    public function test_a_key_file_being_written_is_waited_for(): void
+    {
+        $file = "{$this->base}/data/rsa_key.pem";
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        $this->assertNotFalse($key);
+        $this->assertTrue(openssl_pkey_export($key, $pem));
+        $this->assertIsString($pem);
+
+        $writer = proc_open([PHP_BINARY, '-r', '$file = fopen($argv[1], "x"); flock($file, LOCK_EX); echo "locked\n"; usleep(500_000); fwrite($file, $argv[2]); fclose($file);',
+            '--', $file, $pem], [1 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($writer);
+        $this->assertSame("locked\n", fgets($pipes[1]));
+
+        $details = openssl_pkey_get_details($this->keys->privateKey());
+        proc_close($writer);
+        $this->assertSame($pem, file_get_contents($file));
+        $this->assertSame(openssl_pkey_get_details($key)['key'] ?? null, is_array($details) ? $details['key'] : null);
+    }
+
+    public function test_a_key_file_that_cannot_be_read_is_kept(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root reads every file.');
+        }
+        $file = "{$this->base}/data/rsa_key.pem";
+        file_put_contents($file, 'a key');
+        chmod($file, 0000);
+
+        try {
+            $this->keys->privateKey();
+            $this->fail('An unreadable key file was used.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringStartsWith('Cannot read the private key', $exception->getMessage());
+        } finally {
+            chmod($file, 0600);
+        }
+        $this->assertSame('a key', file_get_contents($file));
     }
 
     #[Parity('config:RSA_KEY_FILENAME')]

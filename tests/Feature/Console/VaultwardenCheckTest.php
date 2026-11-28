@@ -162,6 +162,19 @@ class VaultwardenCheckTest extends TestCase
         $this->assertPrivate($output, ['kim-private', 'maybe', 'vault.example.com']);
     }
 
+    public function test_an_empty_rsa_key_is_made_anew(): void
+    {
+        $this->installation('sqlite');
+        file_put_contents("{$this->dataFolder}/rsa_key.pem", '');
+
+        [$status, $output] = $this->check();
+
+        $this->assertSame(0, $status, $output);
+        $this->assertMatchesRegularExpression('/RSA key \.+ empty/', $output);
+        $this->assertStringContainsString('A new key is made', $output);
+        $this->assertPrivate($output, []);
+    }
+
     public function test_settings_vaultwarden_would_refuse(): void
     {
         $this->installation('sqlite');
