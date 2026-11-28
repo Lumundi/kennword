@@ -47,8 +47,16 @@ final class Invitation extends Model
         return true;
     }
 
+    /**
+     * Invitation::find_by_mail; like User::findByMail(), an address with a
+     * NUL byte matches none.
+     */
     public static function findByMail(string $mail): ?self
     {
+        if (str_contains($mail, "\0")) {
+            return null;
+        }
+
         return self::query()->where('email', mb_strtolower($mail))->first();
     }
 

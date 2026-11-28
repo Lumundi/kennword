@@ -395,8 +395,17 @@ final class User extends Model
         return array_values(self::query()->get()->map(static fn (self $user): array => [$user, $identifiers[$user->uuid] ?? null])->all());
     }
 
+    /**
+     * User::find_by_mail. An address with a NUL byte matches no account, on
+     * every database: PostgreSQL refuses it (Vaultwarden finds no user then),
+     * and MySQL's and MariaDB's collations would skip the byte.
+     */
     public static function findByMail(string $mail): ?self
     {
+        if (str_contains($mail, "\0")) {
+            return null;
+        }
+
         return self::query()->where('email', mb_strtolower($mail))->first();
     }
 

@@ -126,6 +126,25 @@ class SsoProviderTest extends TestCase
     }
 
     /**
+     * A subject or address with a NUL byte: PostgreSQL would cut it there
+     * and MySQL's collation skip the byte. Nothing is signed up or linked.
+     */
+    #[DataProvider('drivers')]
+    public function test_an_identity_or_address_with_a_nul_byte_is_refused(string $driver): void
+    {
+        $this->useDatabase($driver);
+        $this->login($this->ssoCode(['email' => 'alice@example.com', 'sub' => 'SubAlice']))->assertStatus(200);
+
+        foreach ([['email' => 'other@example.com', 'sub' => "SubAlice\0zz"], ['email' => 'fresh@example.com', 'sub' => "SubFresh\0A"],
+            ['email' => "alice@example.com\0zz", 'sub' => 'SubOther'], ['email' => "alice\0@example.com", 'sub' => 'SubAnother']] as $user) {
+            $this->login($this->ssoCode($user))->assertStatus(400)
+                ->assertJsonPath('message', 'The identity or the email from the provider contains a NUL byte');
+        }
+        $this->assertSame(['alice@example.com'], User::query()->pluck('email')->all());
+        $this->assertSame(['https://'.self::$servicesHost.'/oidc/SubAlice'], SsoUser::query()->pluck('identifier')->all());
+    }
+
+    /**
      * Towards the clients this server is the authorization server: it checks
      * the client's verifier against the challenge itself, with or without
      * SSO_PKCE, and also when the provider ignores PKCE. A refused verifier

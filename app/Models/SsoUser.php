@@ -34,6 +34,9 @@ final class SsoUser extends Model
      */
     public function save(array $options = []): bool
     {
+        if (str_contains($this->identifier, "\0")) {
+            throw ApiError::message('Error saving SSO user');
+        }
         try {
             self::query()->insert(['user_uuid' => $this->user_uuid, 'identifier' => $this->identifier]);
         } catch (QueryException) {
@@ -48,12 +51,16 @@ final class SsoUser extends Model
      * SsoUser::find_by_identifier: the user linked to the identity. The
      * identifier is compared byte for byte: MySQL and MariaDB compare with
      * the column's collation, which ignores case and accents, and the
-     * provider's subject is case-sensitive.
+     * provider's subject is case-sensitive. An identifier with a NUL byte
+     * matches none, as with User::findByMail().
      *
      * @return array{User, self}|null
      */
     public static function findByIdentifier(string $identifier): ?array
     {
+        if (str_contains($identifier, "\0")) {
+            return null;
+        }
         $ssoUser = self::query()->where('identifier', $identifier)->get()
             ->first(static fn (self $candidate): bool => $candidate->identifier === $identifier);
         $user = $ssoUser === null ? null : User::findByUuid($ssoUser->user_uuid);
@@ -72,6 +79,9 @@ final class SsoUser extends Model
      */
     public static function findByMail(string $email): ?array
     {
+        if (str_contains($email, "\0")) {
+            return null;
+        }
         $email = mb_strtolower($email);
         $user = User::query()->where('email', $email)->get()
             ->first(static fn (User $candidate): bool => mb_strtolower($candidate->email) === $email);

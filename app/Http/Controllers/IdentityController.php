@@ -383,7 +383,8 @@ final readonly class IdentityController
         AuthMethod::Password->checkScope($scope);
         $this->limiter->check('login', $ip);
 
-        $username = trim($username);
+        // str::trim: Unicode White_Space, which leaves a NUL byte in place.
+        $username = preg_replace('/^\p{White_Space}+|\p{White_Space}+$/Du', '', $username) ?? $username;
         $logUsername = EscapeDebug::of($username);
         $user = User::findByMail($username);
         if ($user === null) {
@@ -454,6 +455,12 @@ final readonly class IdentityController
         [$auth, $infos] = $sso->exchangeCode($code, $codeVerifier);
         // err_silent!: the reason is logged above.
         $failed = static fn (string $message): ApiError => ApiError::silent($message, event: Event::USER_FAILED_LOG_IN);
+
+        // No account is found or linked by an identity or address with a NUL byte (see User::findByMail()).
+        if (str_contains($infos->identifier, "\0") || str_contains($infos->email, "\0")) {
+            logger()->error('Login failure ('.EscapeDebug::of($infos->identifier).'), the identity or the email ('.EscapeDebug::of($infos->email).') contains a NUL byte');
+            throw $failed('The identity or the email from the provider contains a NUL byte');
+        }
 
         $userWithSso = SsoUser::findByIdentifier($infos->identifier);
         if ($userWithSso === null) {

@@ -16,6 +16,7 @@ use App\Auth\SendHeaders;
 use App\Config\Config;
 use App\Config\ConfigException;
 use App\Database\DatabaseUrl;
+use App\Database\PostgresConnection;
 use App\Database\SqlStatements;
 use App\Database\VaultwardenMigrator;
 use App\Logging\LogLevel;
@@ -32,11 +33,14 @@ use App\Support\StreamDownloader;
 use App\Support\WebVault;
 use App\Support\WebVaultImage;
 use App\Templates\TemplateRenderer;
+use Closure;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Http\Request;
 use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
+use PDO;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -113,6 +117,9 @@ class AppServiceProvider extends ServiceProvider
                 reload: $config->bool('reload_templates'),
             );
         });
+
+        // PostgreSQL refuses string parameters with a NUL byte, as it does for Diesel.
+        Connection::resolverFor('pgsql', static fn (PDO|Closure $pdo, string $database, string $prefix, array $config): PostgresConnection => new PostgresConnection($pdo, $database, $prefix, $config));
 
         // The "vaultwarden" connection is configured by DATABASE_URL, like Vaultwarden's own.
         $this->app->afterResolving('db', function (DatabaseManager $databases): void {
