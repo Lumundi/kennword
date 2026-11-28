@@ -2,6 +2,8 @@
 
 namespace App\Config;
 
+use SensitiveParameter;
+
 /**
  * The Rust types of Vaultwarden's settings, with the parsing rules of
  * `str::parse` (environment) and serde (config.json).
@@ -24,8 +26,10 @@ enum SettingType: string
 
     /**
      * Parse an environment value like get_env / get_env_bool; null when invalid.
+     * Values such as DATABASE_URL and ADMIN_TOKEN pass through here, so they stay
+     * out of stack traces.
      */
-    public function parse(string $value): string|int|bool|null
+    public function parse(#[SensitiveParameter] string $value): string|int|bool|null
     {
         return match ($this) {
             self::String, self::Pass => $value,
@@ -41,7 +45,7 @@ enum SettingType: string
     /**
      * Whether serde would deserialize a config.json value into this type. JSON null means unset.
      */
-    public function accepts(mixed $value): bool
+    public function accepts(#[SensitiveParameter] mixed $value): bool
     {
         return match ($this) {
             self::String, self::Pass => is_string($value),
@@ -59,7 +63,7 @@ enum SettingType: string
      * Rust's integer `from_str`: an optional sign (`-` only for signed types),
      * ASCII digits only, and the value must fit the type.
      */
-    private function parseInteger(string $value): ?int
+    private function parseInteger(#[SensitiveParameter] string $value): ?int
     {
         [$min, $max] = $this->range();
         if (! preg_match($min < 0 ? '/^[+-]?[0-9]+$/D' : '/^\+?[0-9]+$/D', $value)) {

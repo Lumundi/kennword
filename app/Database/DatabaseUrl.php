@@ -5,6 +5,7 @@ namespace App\Database;
 use App\Config\Config;
 use App\Config\ConfigException;
 use Pdo\Mysql;
+use SensitiveParameter;
 
 /**
  * Turns Vaultwarden's DATABASE_URL into a Laravel connection that behaves like
@@ -25,7 +26,7 @@ final class DatabaseUrl
      *
      * @throws ConfigException
      */
-    public static function type(string $url, Config $config): string
+    public static function type(#[SensitiveParameter] string $url, Config $config): string
     {
         if (strlen($url) > 6 && str_starts_with($url, 'mysql:')) {
             return 'mysql';
@@ -37,8 +38,9 @@ final class DatabaseUrl
             return 'sqlite';
         }
 
-        // A bare path is accepted for compatibility, but only for an existing database file.
-        if (file_exists($config->absolutePath($url))) {
+        // A bare path is accepted for compatibility, but only for an existing database file. No file has a NUL
+        // byte in its name, and file_exists() would throw.
+        if (! str_contains($url, "\0") && file_exists($config->absolutePath($url))) {
             return 'sqlite';
         }
 
@@ -50,18 +52,48 @@ final class DatabaseUrl
     }
 
     /**
-     * The URL with the password of its user info masked: the message lands in
-     * the log and in output that people share.
+     * The URL with its password masked: the message lands in the log and in
+     * output that people share. It is meant for mistyped URLs, so it expects
+     * no part to be where it belongs:
+     *
+     * - The password of the user info is everything from the first colon of
+     *   the user info to the last at sign, whatever it holds. The user info
+     *   starts after the first `://` if that holds the first colon (the
+     *   scheme's), otherwise at the start, so a URL that begins `mysq:/root:`
+     *   keeps only `mysq:` in front of the host.
+     * - Parameters named password (also pass, passwd, pwd) lose their values:
+     *   in a query up to the next `&`, in a list like `host=db;password=...`
+     *   up to the next `;`, in one like `host=db password=...` up to the next
+     *   space or, if quoted, to the closing quote.
      */
-    public static function withoutPassword(string $url): string
+    public static function withoutPassword(#[SensitiveParameter] string $url): string
     {
-        return (string) preg_replace('#^([^:/?\#]*://[^/?\#@:]*):[^/?\#]*@#', '$1:***@', $url);
+        $key = '(?:password|passwd|pass|pwd)';
+        $url = (string) preg_replace([
+            "/([?&]{$key}=)[^&]*/i",
+            "/(;{$key}=)[^;]*/i",
+            "/((?:^|\\s){$key}\\s*=\\s*)(?:'[^']*'?|\"[^\"]*\"?|\\S*)/i",
+        ], '$1***', $url);
+
+        $at = strrpos($url, '@');
+        $colon = $at === false ? false : strpos(substr($url, 0, $at), ':');
+        if ($at === false || $colon === false) {
+            return $url;
+        }
+        if (substr($url, $colon, 3) === '://') {
+            $colon = strpos(substr($url, 0, $at), ':', $colon + 3);
+            if ($colon === false) {
+                return $url;
+            }
+        }
+
+        return substr($url, 0, $colon + 1).'***'.substr($url, $at);
     }
 
     /**
      * The file of a SQLite URL, relative paths resolved against the base path.
      */
-    public static function sqlitePath(string $url, Config $config): string
+    public static function sqlitePath(#[SensitiveParameter] string $url, Config $config): string
     {
         return $config->absolutePath(str_starts_with($url, 'sqlite://') ? substr($url, strlen('sqlite://')) : $url);
     }
@@ -122,7 +154,7 @@ final class DatabaseUrl
      *
      * @return array{host: string|null, port: int|null, database: string, username: string|null, password: string|null, unix_socket?: string}
      */
-    private static function server(string $url): array
+    private static function server(#[SensitiveParameter] string $url): array
     {
         $parts = self::parse($url);
         $query = self::query($url);
@@ -146,7 +178,7 @@ final class DatabaseUrl
      *
      * @return array<int, string|bool>
      */
-    private static function mysqlOptions(string $url): array
+    private static function mysqlOptions(#[SensitiveParameter] string $url): array
     {
         $query = self::query($url);
         $options = [];
@@ -166,7 +198,7 @@ final class DatabaseUrl
     /**
      * @return array{scheme?: string, host?: string, port?: int<0, 65535>, user?: string, pass?: string, path?: string, query?: string, fragment?: string}
      */
-    private static function parse(string $url): array
+    private static function parse(#[SensitiveParameter] string $url): array
     {
         // parse_url() needs a host, which socket URLs like mysql://user@/db?unix_socket=... leave out.
         return parse_url((string) preg_replace('#^([a-z]+://(?:[^@/]*@)?)(/)#', '$1localhost$2', $url)) ?: [];
@@ -175,7 +207,7 @@ final class DatabaseUrl
     /**
      * @return array<string, string>
      */
-    private static function query(string $url): array
+    private static function query(#[SensitiveParameter] string $url): array
     {
         $query = self::parse($url)['query'] ?? null;
         if ($query === null) {

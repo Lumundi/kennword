@@ -4,6 +4,7 @@ namespace App\Config;
 
 use App\Support\PrivateFile;
 use InvalidArgumentException;
+use SensitiveParameter;
 
 /**
  * Vaultwarden's configuration (CONFIG in src/config.rs): environment variables,
@@ -361,7 +362,7 @@ final class Config
      * characters and slashes among the first 13 after it, so that a URL keeps
      * its scheme.
      */
-    private static function privacyMask(string $value): string
+    private static function privacyMask(#[SensitiveParameter] string $value): string
     {
         $masked = '';
         $colon = false;

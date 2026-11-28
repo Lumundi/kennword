@@ -8,6 +8,7 @@ use App\Support\CronSchedule;
 use App\Support\EmailAddress;
 use App\Support\EscapeDebug;
 use App\Support\IpNetwork;
+use SensitiveParameter;
 use Uri\WhatWg\Url as WhatWgUrl;
 
 /**
@@ -356,7 +357,7 @@ final class ConfigValidator
     /**
      * Whether a string is in the PHC format the password-hash crate parses.
      */
-    private static function isPhcString(string $hash): bool
+    private static function isPhcString(#[SensitiveParameter] string $hash): bool
     {
         $b64 = '[A-Za-z0-9\/+.-]';
 
