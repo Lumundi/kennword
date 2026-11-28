@@ -233,10 +233,8 @@ enable_post_data_reading = Off   ; Kennword reads request bodies itself
 ```
 
 With `enable_post_data_reading = Off`, Kennword reads a request body only for a route that takes one,
-after checking the login, like Vaultwarden. Otherwise PHP reads the body of every POST request before
-Kennword sees it, whoever sends it and to whichever address, and stores the files of a multipart request
-in `upload_tmp_dir`. Either way the file of an upload waits there until Kennword stores it: keep
-`upload_tmp_dir` on a disk with room for a few uploads rather than in memory.
+after checking the login, like Vaultwarden. The file of an upload waits in `upload_tmp_dir` until
+Kennword stores it: keep `upload_tmp_dir` on a disk with room for a few uploads rather than in memory.
 
 Only these routes take large bodies, multipart forms with a file of up to 525 MB:
 
