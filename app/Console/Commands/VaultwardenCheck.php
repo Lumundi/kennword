@@ -83,11 +83,18 @@ class VaultwardenCheck extends Command
     {
         $this->components->info(Release::NAME.' '.Release::installed().' follows Vaultwarden '.Release::vaultwarden().'. Nothing is changed.');
 
-        $config = $this->settings();
-        $this->folders($config);
-        $connection = $this->database($databases, $migrator, $config);
-        if ($connection !== null) {
-            $this->rows($connection, $config);
+        // Messages of exceptions may quote paths, hosts or values, which this output must not show.
+        try {
+            $config = $this->settings();
+            if ($config !== null) {
+                $this->folders($config);
+                $connection = $this->database($databases, $migrator, $config);
+                if ($connection !== null) {
+                    $this->rows($connection, $config);
+                }
+            }
+        } catch (Throwable $exception) {
+            $this->problem('Check', 'not finished', 'The check failed with '.class_basename($exception).'.');
         }
 
         $this->newLine();
@@ -104,9 +111,10 @@ class VaultwardenCheck extends Command
 
     /**
      * The settings as Vaultwarden would load them. With invalid ones, which
-     * keep Vaultwarden from starting, the rest is checked with them anyway.
+     * keep Vaultwarden from starting, the rest is checked with them anyway;
+     * null when they cannot even be read (a `_FILE` that is missing, say).
      */
-    private function settings(): Config
+    private function settings(): ?Config
     {
         $this->section('Settings');
         $env = static fn (string $key): ?string => Env::getRepository()->get($key);
@@ -114,10 +122,16 @@ class VaultwardenCheck extends Command
             $config = Config::load($env, base_path());
             $this->ok('Valid', 'yes');
         } catch (ConfigException $exception) {
-            $config = Config::load($env, base_path(), validate: false);
             $names = self::settingNames($exception->getMessage());
             $this->problem('Valid', 'no', 'Vaultwarden would not start with these settings either'.($names === [] ? '.' : ': '.implode(', ', $names).'.')
                 .' php artisan kennword:migrate tells why; its message may quote values, so do not share it.');
+            try {
+                $config = Config::load($env, base_path(), validate: false);
+            } catch (ConfigException) {
+                $this->line('    The data folder and the database are checked once the settings can be read.');
+
+                return null;
+            }
             // So that the database can be checked with them.
             app()->instance(Config::class, $config);
         }
@@ -285,19 +299,25 @@ class VaultwardenCheck extends Command
             default => 'PostgreSQL',
         }.(is_string($version) ? ' '.strtok($version, '-') : ''));
 
-        $schema = $connection->getSchemaBuilder();
-        if (! $schema->hasTable(VaultwardenMigrator::TABLE)) {
-            $this->problem('Booked migrations', 'none', $schema->getTables() === []
-                ? 'The database is empty. Does DATABASE_URL point at Vaultwarden\'s database?'
-                : 'This is no Vaultwarden database: Diesel\'s __diesel_schema_migrations is missing.');
+        try {
+            $schema = $connection->getSchemaBuilder();
+            if (! $schema->hasTable(VaultwardenMigrator::TABLE)) {
+                $this->problem('Booked migrations', 'none', $schema->getTables() === []
+                    ? 'The database is empty. Does DATABASE_URL point at Vaultwarden\'s database?'
+                    : 'This is no Vaultwarden database: Diesel\'s __diesel_schema_migrations is missing.');
+
+                return null;
+            }
+            $booked = [];
+            foreach ($connection->select('SELECT version FROM '.VaultwardenMigrator::TABLE) as $row) {
+                if (is_object($row) && is_string($row->version ?? null)) {
+                    $booked[] = $row->version;
+                }
+            }
+        } catch (Throwable $exception) {
+            $this->problem('Booked migrations', 'not checked', 'The check failed with '.class_basename($exception).'. Is the schema complete?');
 
             return null;
-        }
-        $booked = [];
-        foreach ($connection->select('SELECT version FROM '.VaultwardenMigrator::TABLE) as $row) {
-            if (is_object($row) && is_string($row->version ?? null)) {
-                $booked[] = $row->version;
-            }
         }
         $known = array_column($migrator->migrations($dialect), 'version');
         $pending = array_diff($known, $booked);
@@ -314,7 +334,7 @@ class VaultwardenCheck extends Command
         }
 
         if ($pending === [] && $unknown === []) {
-            $this->schema($connection, $dialect);
+            $this->check('Schema', fn () => $this->schema($connection, $dialect));
         } else {
             $this->note('Schema', 'compared once the migrations match');
         }
@@ -372,9 +392,11 @@ class VaultwardenCheck extends Command
         $this->section('Data');
         $schema = $connection->getSchemaBuilder();
         foreach (self::COUNTED as $table => $label) {
-            if ($schema->hasTable($table)) {
-                $this->note($label, (string) $connection->table($table)->count());
-            }
+            $this->check($label, function () use ($schema, $connection, $table, $label): void {
+                if ($schema->hasTable($table)) {
+                    $this->note($label, (string) $connection->table($table)->count());
+                }
+            });
         }
 
         $this->check('Ciphers of unknown types', function () use ($connection): void {

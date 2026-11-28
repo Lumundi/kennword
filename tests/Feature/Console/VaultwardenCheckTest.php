@@ -190,6 +190,38 @@ class VaultwardenCheckTest extends TestCase
         $this->assertPrivate($output, ['top-secret-sender', 'smtp.example.com']);
     }
 
+    /**
+     * Messages of database errors name the database, its file or host, and
+     * the query; the output names the kind of error only.
+     */
+    #[DataProvider('drivers')]
+    public function test_a_failing_query_is_reported_without_its_message(string $driver): void
+    {
+        $connection = $this->installation($driver);
+        $connection->statement('DROP TABLE '.VaultwardenMigrator::TABLE);
+        $connection->statement('CREATE TABLE '.VaultwardenMigrator::TABLE.' (other_column TEXT)');
+
+        [$status, $output] = $this->check();
+
+        $this->assertSame(1, $status, $output);
+        $this->assertMatchesRegularExpression('/Booked migrations \.+ not checked/', $output);
+        $this->assertStringContainsString('The check failed with QueryException. Is the schema complete?', $output);
+        $this->assertPrivate($output, ['SELECT', 'other_column', '127.0.0.1', (string) $connection->getDatabaseName()]);
+    }
+
+    public function test_settings_that_cannot_be_read_are_named_only(): void
+    {
+        $this->installation('sqlite');
+        $this->changeVaultwardenEnvironment(['SMTP_PASSWORD_FILE' => "{$this->dataFolder}/smtp-password"]);
+
+        [$status, $output] = $this->check();
+
+        $this->assertSame(1, $status, $output);
+        $this->assertStringContainsString('Vaultwarden would not start with these settings either: SMTP_PASSWORD.', $output);
+        $this->assertStringContainsString('The data folder and the database are checked once the settings can be read.', $output);
+        $this->assertPrivate($output, ['smtp-password']);
+    }
+
     public function test_without_a_database(): void
     {
         config(['database.connections.sqlite.database' => "{$this->dataFolder}/db.sqlite3", 'database.default' => 'sqlite']);
