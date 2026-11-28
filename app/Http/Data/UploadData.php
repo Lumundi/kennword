@@ -35,6 +35,7 @@ final readonly class UploadData
      */
     public static function fromRequest(Request $request): self
     {
+        MultipartBody::load($request);
         $key = $request->request->get('key');
         // file() converts Symfony's uploads into Laravel's; the bag holds Symfony's.
         $file = $request->file('data');

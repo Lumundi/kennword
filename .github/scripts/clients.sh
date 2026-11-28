@@ -85,8 +85,9 @@ serve() {
         env "$@" "${php}" artisan kennword:migrate --no-ansi > /dev/null
         # php -S rather than artisan serve, which drops most environment variables. Laravel's router
         # script expects to run in the public folder. The web vault loads many files at once.
+        # Request bodies are left to Kennword, as the guide recommends (enable_post_data_reading off).
         (cd public && exec env "$@" PHP_CLI_SERVER_WORKERS=4 CACHE_PATH="${work}/${name}-cache" "${php}" -d upload_max_filesize=525M \
-            -d post_max_size=0 -S "127.0.0.1:${port}" ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php) \
+            -d post_max_size=0 -d enable_post_data_reading=0 -S "127.0.0.1:${port}" ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php) \
             > "${work}/${name}.log" 2>&1 &
         pids+=($!)
         hub="http://127.0.0.1:$((port + 1))"

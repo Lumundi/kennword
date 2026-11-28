@@ -229,11 +229,14 @@ max_file_uploads = 2             ; the clients send one file per request
 expose_php = Off                 ; Vaultwarden sends no X-Powered-By header
 display_errors = Off             ; errors belong in the log, not in responses
 zend.exception_ignore_args = On  ; stack traces in the log without the values of arguments
+enable_post_data_reading = Off   ; Kennword reads request bodies itself
 ```
 
-PHP stores the files of a multipart request in `upload_tmp_dir` before Kennword sees the request,
-whoever sends it and to whichever address; Vaultwarden reads a body only for a route that takes one, after
-checking the login. Keep `upload_tmp_dir` on a disk with room for a few uploads rather than in memory.
+With `enable_post_data_reading = Off`, Kennword reads a request body only for a route that takes one,
+after checking the login, like Vaultwarden. Otherwise PHP reads the body of every POST request before
+Kennword sees it, whoever sends it and to whichever address, and stores the files of a multipart request
+in `upload_tmp_dir`. Either way the file of an upload waits there until Kennword stores it: keep
+`upload_tmp_dir` on a disk with room for a few uploads rather than in memory.
 
 Only these routes take large bodies, multipart forms with a file of up to 525 MB:
 

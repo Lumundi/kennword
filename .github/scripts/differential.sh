@@ -118,7 +118,10 @@ DATA_FOLDER="${work}/features-subject" php artisan kennword:migrate --no-ansi > 
 DATA_FOLDER="${work}/mail-subject" php artisan kennword:migrate --no-ansi > /dev/null
 DATA_FOLDER="${work}/sso-subject" php artisan kennword:migrate --no-ansi > /dev/null
 # Each PHP server has a cache of its own: the rate limits are per server, like Vaultwarden's.
-(cd public && ADMIN_TOKEN="${admin_token}" CACHE_PATH="${work}/subject-cache" exec php -d upload_max_filesize=525M -d post_max_size=0 -S 127.0.0.1:8080 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php) \
+# The default subject leaves request bodies to Kennword (enable_post_data_reading off, as the guide
+# recommends); the others let PHP read them, its default.
+(cd public && ADMIN_TOKEN="${admin_token}" CACHE_PATH="${work}/subject-cache" exec php -d upload_max_filesize=525M -d post_max_size=0 \
+    -d enable_post_data_reading=0 -S 127.0.0.1:8080 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php) \
     > "${work}/subject.log" 2>&1 &
 pids+=($!)
 (cd public && DATA_FOLDER="${work}/shared" CACHE_PATH="${work}/shared-cache" exec php -d upload_max_filesize=525M -d post_max_size=0 -S 127.0.0.1:8081 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php) \

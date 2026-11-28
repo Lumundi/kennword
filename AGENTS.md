@@ -79,7 +79,8 @@ Composer package `lumundi/kennword`.
   new top-level file or folder is only for development, add it to `LEFT_OUT`. When the web vault pin
   moves, move `web_vault_source` with it; `NoticeTest` checks that NOTICE.md names those tags.
 - Uploads: Vaultwarden takes files up to 525 MB, so PHP needs `upload_max_filesize=525M` and a
-  `post_max_size` above it (or `0`). PHP cuts uploaded file names at the last slash, which encrypted
+  `post_max_size` above it (or `0`). With `enable_post_data_reading=Off`, as the guide recommends,
+  `App\Http\Data\MultipartBody` parses multipart bodies when a handler reads them. PHP cuts uploaded file names at the last slash, which encrypted
   names contain; read them with `getClientOriginalPath()` (see `App\Http\Data\UploadData`).
 - Database schema: `php86 artisan kennword:migrate`. It also converts old U2F and WebAuthn data,
   which Vaultwarden does at every start.

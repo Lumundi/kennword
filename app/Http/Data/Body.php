@@ -77,6 +77,7 @@ final class Body
 
         $fields = [];
         if (str_starts_with($type, 'multipart/form-data')) {
+            MultipartBody::load($request);
             foreach ($request->request->all() as $name => $value) {
                 if (is_string($value)) {
                     $fields[strtolower((string) $name)][] = $value;
