@@ -15,12 +15,23 @@ final class PrivateFile
      * Creates the file with the contents unless it exists. False when it
      * existed already, or could not be created or written (then it is gone).
      * The file is locked while it is written, so that replaceEmpty() waits
-     * for its contents.
+     * for its contents. A symbolic link counts as existing, also one that
+     * leads nowhere: PHP would create the file it points to.
      */
     public static function create(string $path, string $contents = ''): bool
     {
+        clearstatcache(true, $path);
+        if (is_link($path)) {
+            return false;
+        }
         $handle = @fopen($path, 'x');
         if ($handle === false) {
+            return false;
+        }
+        // A link put there in the meantime: nothing is written to where it leads.
+        if (! self::isNamedBy($handle, $path)) {
+            fclose($handle);
+
             return false;
         }
         @flock($handle, LOCK_EX);
@@ -53,11 +64,8 @@ final class PrivateFile
             if (! @flock($handle, LOCK_EX)) {
                 return false;
             }
-            clearstatcache(true, $path);
             $locked = fstat($handle);
-            $current = @lstat($path);
-            if ($locked === false || $current === false || $locked['size'] !== 0
-                || $locked['ino'] !== $current['ino'] || $locked['dev'] !== $current['dev']) {
+            if ($locked === false || $locked['size'] !== 0 || ! self::isNamedBy($handle, $path)) {
                 return false;
             }
 
@@ -75,6 +83,24 @@ final class PrivateFile
         } finally {
             fclose($handle);
         }
+    }
+
+    /**
+     * Whether the path names the open file itself, not a link to it or a
+     * file that took its place. Yes where PHP cannot tell, as on Windows.
+     *
+     * @param  resource  $handle
+     */
+    private static function isNamedBy($handle, string $path): bool
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            return true;
+        }
+        clearstatcache(true, $path);
+        $open = fstat($handle);
+        $named = @lstat($path);
+
+        return $open !== false && $named !== false && $open['ino'] === $named['ino'] && $open['dev'] === $named['dev'];
     }
 
     /**

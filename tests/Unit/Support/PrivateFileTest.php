@@ -51,6 +51,16 @@ class PrivateFileTest extends TestCase
         $this->assertTrue(PrivateFile::isOpen("{$this->folder}/config.json"));
     }
 
+    public function test_no_file_is_created_through_a_symbolic_link(): void
+    {
+        symlink("{$this->folder}/elsewhere", "{$this->folder}/key.pem");
+
+        $this->assertFalse(PrivateFile::create("{$this->folder}/key.pem", 'secret'));
+
+        $this->assertFileDoesNotExist("{$this->folder}/elsewhere");
+        $this->assertTrue(is_link("{$this->folder}/key.pem"));
+    }
+
     public function test_group_access_counts_as_open(): void
     {
         touch("{$this->folder}/db.sqlite3");
