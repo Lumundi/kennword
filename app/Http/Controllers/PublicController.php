@@ -16,6 +16,7 @@ use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\OrgPolicy;
 use App\Models\User;
+use App\Support\ItemLimits;
 use Illuminate\Http\Request;
 
 /**
@@ -47,6 +48,10 @@ final readonly class PublicController
         ], $body->objectList('members'));
         $overwriteExisting = $body->bool('overwriteExisting');
         $orgId = $token->orgId;
+        // Kennword: as much as Bitwarden's cloud takes at once.
+        $deleted = count(array_filter($members, static fn (array $member): bool => $member['deleted']));
+        ItemLimits::checkDirectoryImport(count($groups), count($members) - $deleted, $deleted,
+            array_sum(array_map(static fn (array $group): int => count($group['memberExternalIds']), $groups)));
 
         foreach ($members as $data) {
             $member = Membership::findByEmailAndOrg($data['email'], $orgId);

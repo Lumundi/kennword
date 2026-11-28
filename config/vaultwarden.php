@@ -45,7 +45,8 @@ return [
     | a personal import (7000 unless set), an organization import (40000) and
     | a bulk delete, restore, move, share, archive or unarchive (500), as on
     | Bitwarden's servers; the bulk limit also counts the collections and
-    | members one request selects. 0 lifts a limit.
+    | members one request selects. A directory import through the public API
+    | takes 2000 groups and as many members. 0 lifts a limit.
     |
     */
 
@@ -53,6 +54,7 @@ return [
         'import' => env('IMPORT_ITEM_LIMIT'),
         'org_import' => env('ORG_IMPORT_ITEM_LIMIT'),
         'bulk' => env('BULK_ITEM_LIMIT'),
+        'directory_import' => env('DIRECTORY_IMPORT_ITEM_LIMIT'),
     ],
 
 ];

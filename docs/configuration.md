@@ -182,6 +182,15 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     of Bitwarden's servers, its self-hosted one included; more are refused with `You can only submit
     up to 20 emails at a time.` The number follows no setting, and `BULK_ITEM_LIMIT=0` lifts it too.
     Vaultwarden takes any number.
+  - A directory import through the public API (`POST /api/public/organization/import`, as the
+    Directory Connector sends it) carries at most 2000 groups and 2000 members that are not marked
+    deleted, as Bitwarden's cloud takes them unless the request says `largeImport`; Kennword applies
+    this whatever `largeImport` says, and also takes at most 2000 members marked deleted and 20000
+    member ids of all groups together. Larger imports are refused with `You cannot import this much
+    data at once.` `DIRECTORY_IMPORT_ITEM_LIMIT`, a setting of Kennword's, changes the numbers of
+    groups and members (the member ids of groups follow at ten times as many); a larger directory
+    needs it raised, and `0` lifts the limit. Vaultwarden and Bitwarden's self-hosted server have no
+    such limits.
   - The session cookie of the admin panel is marked `Secure` whenever `DOMAIN` is an `https://`
     address, also behind a proxy that does not send `X-Forwarded-Proto: https`. Vaultwarden marks it
     only when the request says it came over HTTPS (that header, or TLS of its own).

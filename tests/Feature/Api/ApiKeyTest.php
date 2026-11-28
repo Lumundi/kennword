@@ -16,6 +16,7 @@ use App\Support\Random;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Concerns\UsesVaultwardenDatabase;
 use Tests\TestCase;
@@ -134,6 +135,73 @@ class ApiKeyTest extends TestCase
         $import($issued)->assertStatus(401);
         $this->postForm(['grant_type' => 'client_credentials', 'client_id' => "organization.{$org}", 'client_secret' => $key, 'scope' => 'api.organization'])
             ->assertStatus(400);
+    }
+
+    /**
+     * Kennword: a directory import takes as many groups and members as
+     * Bitwarden's cloud does, whatever largeImport says, as many members
+     * marked deleted and ten times as many member ids of groups, unless
+     * DIRECTORY_IMPORT_ITEM_LIMIT says otherwise.
+     */
+    public function test_the_directory_import_is_limited(): void
+    {
+        $org = $this->string($this->postJson('/api/organizations', ['billingEmail' => 'billing@example.com', 'collectionName' => '2.first',
+            'key' => '4.owner-key', 'name' => '2.org', 'planType' => 0], $this->owner)->json('id'));
+        $key = $this->string($this->postJson("/api/organizations/{$org}/api-key", ['masterPasswordHash' => 'hash'], $this->owner)->json('apiKey'));
+        $token = $this->string($this->postForm(['grant_type' => 'client_credentials', 'client_id' => "organization.{$org}", 'client_secret' => $key,
+            'scope' => 'api.organization'])->json('access_token'));
+        $import = fn (int $members = 0, int $deleted = 0, int $groups = 0, int $memberIds = 0, bool $large = false): TestResponse => $this->postJson(
+            '/api/public/organization/import', [
+                'members' => [
+                    ...array_map(static fn (int $i): array => ['email' => "member{$i}@example.com", 'externalId' => "m{$i}", 'deleted' => false], $members > 0 ? range(1, $members) : []),
+                    ...array_map(static fn (int $i): array => ['email' => "gone{$i}@example.com", 'externalId' => "g{$i}", 'deleted' => true], $deleted > 0 ? range(1, $deleted) : []),
+                ],
+                // The member ids go to the first group.
+                'groups' => array_map(static fn (int $i): array => ['name' => "Group {$i}", 'externalId' => "group{$i}",
+                    'memberExternalIds' => $i === 1 && $memberIds > 0 ? array_map(static fn (int $j): string => 'm'.($j % 2 + 1), range(1, $memberIds)) : []],
+                    $groups > 0 ? range(1, $groups) : []),
+                'overwriteExisting' => false, 'largeImport' => $large,
+            ], ['Authorization' => "Bearer {$token}"]);
+        $tooMuch = static fn (TestResponse $response): TestResponse => $response->assertStatus(400)
+            ->assertJsonPath('message', 'You cannot import this much data at once.');
+
+        // Bitwarden's numbers; the requests are refused before anything is looked up.
+        $tooMuch($import(groups: 2001));
+        $tooMuch($import(members: 2001));
+        $tooMuch($import(deleted: 2001));
+        $tooMuch($import(groups: 1, memberIds: 20_001));
+        $tooMuch($import(members: 2001, large: true));
+        $this->assertSame(1, Membership::query()->where('org_uuid', $org)->count());
+        $this->assertSame(0, Group::query()->count());
+
+        config(['vaultwarden.item_limits.directory_import' => '2']);
+        $tooMuch($import(groups: 3));
+        $tooMuch($import(members: 3));
+        $tooMuch($import(deleted: 3));
+        $tooMuch($import(groups: 1, memberIds: 21));
+        // As many queries for three groups as for thirty: none of them was looked up.
+        $queries = function (int $groups) use ($import): int {
+            $connection = DB::connection();
+            $connection->flushQueryLog();
+            $connection->enableQueryLog();
+            $import(groups: $groups);
+            $connection->disableQueryLog();
+
+            return count($connection->getQueryLog());
+        };
+        $this->assertGreaterThan(0, $queries(3));
+        $this->assertSame($queries(3), $queries(30));
+        $this->assertSame(0, Group::query()->count());
+
+        // Members marked deleted and the members of groups count apart from the others.
+        $import(members: 2, deleted: 2, groups: 2, memberIds: 20)->assertStatus(200);
+        $this->assertSame(3, Membership::query()->where('org_uuid', $org)->count());
+        $this->assertSame(2, Group::query()->count());
+        $this->assertSame(2, DB::connection()->table('groups_users')->count());
+
+        config(['vaultwarden.item_limits.directory_import' => '0']);
+        $import(members: 3, groups: 3)->assertStatus(200);
+        $this->assertSame(4, Membership::query()->where('org_uuid', $org)->count());
     }
 
     /**

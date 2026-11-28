@@ -7,8 +7,9 @@ use App\Http\ApiError;
 
 /**
  * How many items one import or bulk request may carry: as many as Bitwarden's
- * servers take (ImportCiphersController, CiphersController), with their
- * messages. Bitwarden's self-hosted server and Vaultwarden have no such limits.
+ * servers take (ImportCiphersController, CiphersController, the public API's
+ * OrganizationController), with their messages. Bitwarden's self-hosted server
+ * and Vaultwarden have no such limits.
  * The numbers of items are settings of Kennword's (config/vaultwarden.php),
  * the other limits follow them; 0 lifts them. Like Vaultwarden's settings,
  * a value that is no unsigned 32-bit number counts as unset.
@@ -16,9 +17,10 @@ use App\Http\ApiError;
 final class ItemLimits
 {
     /**
-     * Items of a personal import, of an organization import and of a bulk action.
+     * Items of a personal import, of an organization import and of a bulk
+     * action; groups and members of a directory import.
      */
-    public const array DEFAULTS = ['import' => 7000, 'org_import' => 40000, 'bulk' => 500];
+    public const array DEFAULTS = ['import' => 7000, 'org_import' => 40000, 'bulk' => 500, 'directory_import' => 2000];
 
     /**
      * Folders of an import and collections of an organization import.
@@ -58,6 +60,24 @@ final class ItemLimits
         $limit = self::limit('org_import');
         if ($limit > 0 && ($ciphers > $limit || $collectionRelationships > 2 * $limit || $folderRelationships > 2 * $limit
             || $collections > self::FOLDERS || $folders > self::FOLDERS)) {
+            throw ApiError::message(self::TOO_MUCH);
+        }
+    }
+
+    /**
+     * POST /api/public/organization/import: the groups and the members that
+     * are not marked deleted, as Bitwarden's cloud counts them unless the
+     * request says largeImport, whatever it says. Each member marked deleted
+     * and each member id of a group costs a lookup too: Kennword takes as many
+     * members marked deleted and ten times as many member ids of all groups
+     * together.
+     *
+     * @throws ApiError
+     */
+    public static function checkDirectoryImport(int $groups, int $members, int $deleted, int $memberIds): void
+    {
+        $limit = self::limit('directory_import');
+        if ($limit > 0 && ($groups > $limit || $members > $limit || $deleted > $limit || $memberIds > 10 * $limit)) {
             throw ApiError::message(self::TOO_MUCH);
         }
     }

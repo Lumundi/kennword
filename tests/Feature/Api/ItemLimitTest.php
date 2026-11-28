@@ -192,7 +192,9 @@ class ItemLimitTest extends TestCase
 
         $invite(21)->assertStatus(400)->assertJsonPath('message', $message);
         // As many queries for 21 addresses as for 210: none of them was looked up.
-        $this->assertSame($this->queries(static fn () => $invite(21)), $this->queries(static fn () => $invite(210)));
+        $queries = $this->queries(static fn () => $invite(21));
+        $this->assertGreaterThan(0, $queries);
+        $this->assertSame($queries, $this->queries(static fn () => $invite(210)));
         $this->assertSame(1, Membership::query()->where('org_uuid', $org)->count());
         $invite(20)->assertStatus(200);
         $this->assertSame(21, Membership::query()->where('org_uuid', $org)->count());
@@ -249,8 +251,9 @@ class ItemLimitTest extends TestCase
         config(['vaultwarden.item_limits.bulk' => '2']);
         $this->json($method, $path, $body(3), $this->auth)->assertStatus(400)->assertJsonPath('message', sprintf($message, 2));
         // As many queries for three items as for thirty: none of them was looked up.
-        $this->assertSame($this->queries(fn () => $this->json($method, $path, $body(3), $this->auth)),
-            $this->queries(fn () => $this->json($method, $path, $body(30), $this->auth)), $route);
+        $queries = $this->queries(fn () => $this->json($method, $path, $body(3), $this->auth));
+        $this->assertGreaterThan(0, $queries);
+        $this->assertSame($queries, $this->queries(fn () => $this->json($method, $path, $body(30), $this->auth)), $route);
         $this->assertNotSame(sprintf($message, 2), self::message($this->json($method, $path, $body(2), $this->auth)), $route);
         config(['vaultwarden.item_limits.bulk' => null]);
     }
@@ -272,7 +275,7 @@ class ItemLimitTest extends TestCase
      */
     private function queries(Closure $request): int
     {
-        $connection = DB::connection('vaultwarden');
+        $connection = DB::connection();
         $connection->flushQueryLog();
         $connection->enableQueryLog();
         $request();
