@@ -223,7 +223,7 @@ Vaultwarden accepts attachments and Sends up to 525 MB. Let PHP accept them as w
 
 ```ini
 upload_max_filesize = 525M
-post_max_size = 0                ; or anything above 525M
+post_max_size = 526M             ; the file and the rest of its form
 max_input_time = 300             ; slow uploads of large files
 max_file_uploads = 2             ; the clients send one file per request
 expose_php = Off                 ; Vaultwarden sends no X-Powered-By header
@@ -233,16 +233,19 @@ zend.exception_ignore_args = On  ; stack traces in the log without the values of
 
 PHP stores the files of a multipart request in `upload_tmp_dir` before Kennword sees the request,
 whoever sends it and to whichever address; Vaultwarden reads a body only for a route that takes one, after
-checking the login. Keep `upload_tmp_dir` on a disk with room for a few uploads rather than in memory, and
-let the web server limit the size of a request (`client_max_body_size` and `LimitRequestBody` below).
-Only these routes take large bodies, so a server that limits the size per location can keep every other
-one at a few megabytes:
+checking the login. Keep `upload_tmp_dir` on a disk with room for a few uploads rather than in memory.
+
+Only these routes take large bodies, multipart forms with a file of up to 525 MB:
 
 - `POST /api/ciphers/<id>/attachment`, `/attachment-admin`, `/attachment/<attachment id>` and
   `/attachment/<attachment id>/share`
 - `POST /api/sends/<id>/file/<file id>`
 
-Kennword itself refuses JSON bodies above 20 MB and forms above 32 KiB with 413, like Vaultwarden.
+Every other request stays below 20 MB: Kennword refuses JSON bodies above 20 MB and forms above 32 KiB
+with 413, like Vaultwarden. The web server examples below keep to that, so that only the uploads accept
+large bodies: 20 MB for every request, 526 MB for multipart forms to these routes (a file of 525 MB
+arrives with a few hundred bytes of form around it). With a path in `DOMAIN`, put it in front of `/api`
+in their patterns.
 
 ## Web server
 
@@ -265,7 +268,8 @@ server {
     # No version of nginx in the Server header and on its error pages.
     server_tokens off;
 
-    client_max_body_size 525M;
+    # Request bodies up to 20 MB; the uploads below take more.
+    client_max_body_size 20m;
 
     location / {
         try_files $uri /index.php?$query_string;
@@ -275,6 +279,21 @@ server {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         # The client's address, in place of an X-Real-IP header the client sent itself.
+        fastcgi_param HTTP_X_REAL_IP $remote_addr;
+        fastcgi_pass unix:/run/php/php8.5-fpm.sock;
+        fastcgi_hide_header X-Powered-By;
+    }
+
+    # Attachments and Sends: multipart forms up to 526 MB. Other requests to these paths go on to
+    # the location above, with its limit.
+    location ~ ^/api/(ciphers/[^/]+/attachment(-admin|/[^/]+(/share)?)?|sends/[^/]+/file/[^/]+)$ {
+        client_max_body_size 526m;
+        if ($content_type !~* "^multipart/form-data") {
+            rewrite ^ /index.php last;
+        }
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
         fastcgi_param HTTP_X_REAL_IP $remote_addr;
         fastcgi_pass unix:/run/php/php8.5-fpm.sock;
         fastcgi_hide_header X-Powered-By;
@@ -304,8 +323,15 @@ Point the document root at `public` and allow its `.htaccess`, which needs `mod_
         Require all granted
     </Directory>
 
-    # Uploads up to 525 MB, like client_max_body_size for nginx.
-    LimitRequestBody 550502400
+    # Request bodies up to 20 MB, and multipart forms up to 526 MB to the routes of attachments and
+    # Sends, like client_max_body_size for nginx (needs mod_rewrite). LimitRequestBody does not apply
+    # to the requests that mod_proxy_fcgi hands to PHP-FPM, so the headers of the request decide; a
+    # body without a length (chunked) is taken only for the uploads. THE_REQUEST, the request line,
+    # stays the same when the .htaccess hands the request on to index.php.
+    RewriteEngine On
+    RewriteCond expr "%{HTTP:Content-Length} -gt 20971520 || -n %{HTTP:Transfer-Encoding}"
+    RewriteCond expr "%{HTTP:Content-Length} -gt 551550976 || ! %{HTTP:Content-Type} =~ m#^multipart/form-data#i || ! %{THE_REQUEST} =~ m#^POST /api/(ciphers/[^/?]+/attachment(-admin|/[^/?]+(/share)?)?|sends/[^/?]+/file/[^/?]+)[? ]#"
+    RewriteRule ^ - [R=413,L]
 
     # SSLEngine on ...
     # Browsers then use HTTPS only for this host, for a year (needs mod_headers).
