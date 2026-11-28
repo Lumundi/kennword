@@ -5,6 +5,7 @@ namespace Tests\Feature\Api;
 use App\Auth\AuthMethod;
 use App\Auth\Jwt;
 use App\Auth\LoginClaims;
+use App\Mail\Transport;
 use App\Models\AuthRequest;
 use App\Models\Device;
 use App\Models\Folder;
@@ -15,6 +16,7 @@ use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Attributes\Parity;
 use Tests\Concerns\UsesVaultwardenDatabase;
+use Tests\Fakes\MailTransportFake;
 use Tests\TestCase;
 
 /**
@@ -174,6 +176,30 @@ class AccountManagementTest extends TestCase
             ->assertStatus(400)->assertJsonPath('message', 'Email change is not allowed.');
         $this->postJson('/api/accounts/email', ['masterPasswordHash' => 'client-hash', 'newEmail' => 'new@example.com', 'key' => '2.new',
             'newMasterPasswordHash' => 'new-hash', 'token' => '123456'], $this->session)->assertStatus(400)->assertJsonPath('message', 'Email change is not allowed.');
+    }
+
+    /**
+     * The hint goes to the account's address as stored. MySQL's and MariaDB's
+     * collations find the account for an address that differs in case or
+     * accents, here one on another domain.
+     */
+    #[DataProvider('drivers')]
+    public function test_the_hint_goes_to_the_stored_address(string $driver): void
+    {
+        $this->signUp($driver);
+        $this->user->password_hint = 'the usual one';
+        $this->user->save();
+        $this->changeVaultwardenEnvironment(['SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com']);
+        $mails = new MailTransportFake;
+        $this->app->instance(Transport::class, $mails);
+
+        $this->postJson('/api/accounts/password-hint', ['email' => 'Judy@Example.com'])->assertStatus(200);
+        $this->assertSame(['judy@example.com'], array_column($mails->sent, 'to'));
+        $this->assertStringContainsString('the usual one', $mails->sent[0]['text']);
+
+        $mails->sent = [];
+        $this->postJson('/api/accounts/password-hint', ['email' => 'judy@exämple.com'])->assertStatus(200);
+        $this->assertSame($driver === 'mysql' ? ['judy@example.com'] : [], array_column($mails->sent, 'to'));
     }
 
     public function test_known_device(): void

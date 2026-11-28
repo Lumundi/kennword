@@ -218,6 +218,10 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     contains a NUL byte`). Vaultwarden finds no account for such an address on PostgreSQL, which
     refuses the byte, but MySQL's and MariaDB's collations skip it, so that `ki\0m@example.com` is
     taken for `kim@example.com` there, and on SQLite an SSO identity with the byte is signed up.
+  - The password hint (`POST /api/accounts/password-hint`) is mailed to the account's address as
+    stored. Vaultwarden mails it to the address in the request, which on MySQL and MariaDB may differ
+    from the account's: their collations ignore case and accents, so that `kim@exämple.com` finds the
+    account of `kim@example.com` and gets its hint.
 - **Development routes.** Vaultwarden's debug builds serve static files from the source tree at
   `/vw_static/`; release builds do not, and neither does Kennword.
 - **Caches.** Do not cache Laravel's configuration or routes (see

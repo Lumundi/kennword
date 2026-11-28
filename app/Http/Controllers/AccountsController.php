@@ -987,8 +987,9 @@ final readonly class AccountsController
     }
 
     /**
-     * POST /api/accounts/password-hint: by mail, or shown when mail is off
-     * and SHOW_PASSWORD_HINT allows it. Unknown addresses look the same.
+     * POST /api/accounts/password-hint: by mail to the account's address, or
+     * shown when mail is off and SHOW_PASSWORD_HINT allows it. Unknown
+     * addresses look the same.
      */
     public function passwordHint(Request $request): EmptyResponse
     {
@@ -1011,7 +1012,8 @@ final readonly class AccountsController
             return new EmptyResponse;
         }
         if ($this->config->mailEnabled()) {
-            Mail::sendPasswordHint($email, $user->password_hint);
+            // To the account's address: the database may take a different one for it (MySQL's collations ignore accents).
+            Mail::sendPasswordHint($user->email, $user->password_hint);
 
             return new EmptyResponse;
         }
