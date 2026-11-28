@@ -178,6 +178,11 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     time.`). `IMPORT_ITEM_LIMIT`, `ORG_IMPORT_ITEM_LIMIT` and `BULK_ITEM_LIMIT`, settings of Kennword's,
     change the numbers of items (the assignments follow them, folders and collections stay at 2000);
     `0` lifts a limit. Vaultwarden and Bitwarden's self-hosted server have no such limits.
+  - A list of an organization's collections, groups or members in a request about access (an
+    invitation, a member, a group, a collection, a bulk access change) names at most as many of them
+    as the organization has. A longer list names one twice or one of another organization; it is
+    refused before anything is written, with the message for an unknown one (`Invalid collection` and
+    the like). Vaultwarden writes each entry as often as it is sent.
   - An invitation (`POST /api/organizations/{id}/users/invite`) names at most 20 addresses, as on all
     of Bitwarden's servers, its self-hosted one included; more are refused with `You can only submit
     up to 20 emails at a time.` The number follows no setting, and `BULK_ITEM_LIMIT=0` lifts it too.

@@ -50,6 +50,7 @@ use App\Support\ItemLimits;
 use App\Support\JsonValue;
 use App\Support\UpdateType;
 use App\Support\Uuid;
+use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use stdClass;
@@ -324,6 +325,7 @@ final readonly class OrganizationsController
 
         Organization::findByUuid($orgId) ?? throw ApiError::message("Can't find organization details");
         self::validateGroups($orgId, $groups);
+        self::checkListLength($users, static fn (): int => Membership::countByOrg($orgId), 'User is not part of organization', 'members');
 
         foreach ($collectionIds as $collectionId) {
             $collection = OrgCollection::findByUuidAndOrg($collectionId, $orgId) ?? throw ApiError::message('Collection not found');
@@ -512,12 +514,14 @@ final readonly class OrganizationsController
 
         // InviteData::validate
         $orgCollections = OrgCollection::findByOrganization($orgId)->pluck('uuid')->all();
+        self::checkListLength($collections, static fn (): int => count($orgCollections), 'Invalid collection', 'collections');
         foreach ($collections as $collection) {
             if (! in_array($collection['id'], $orgCollections, true)) {
                 throw ApiError::message('Invalid collection', logMessage: 'Collection '.EscapeDebug::of($collection['id'])." does not belong to organization {$orgId}!");
             }
         }
         $orgGroups = self::groupIds($orgId);
+        self::checkListLength($groups, static fn (): int => count($orgGroups), 'Invalid group', 'groups');
         foreach ($groups as $group) {
             if (! in_array($group, $orgGroups, true)) {
                 throw ApiError::message('Invalid group', logMessage: 'Group '.EscapeDebug::of($group)." does not belong to organization {$orgId}!");
@@ -724,6 +728,8 @@ final readonly class OrganizationsController
         $collections = $body->value('collections') === null ? [] : array_map(self::collectionAccessData(...), $body->objectList('collections'));
         $groups = $body->value('groups') === null ? [] : $body->stringList('groups');
         $permissions = self::permissions($body);
+        self::checkListLength($collections, static fn (): int => OrgCollection::countByOrg($orgId), 'Collection not found in Organization', 'collections');
+        self::checkListLength($groups, static fn (): int => Group::countByOrg($orgId), 'Group not found in Organization', 'groups');
 
         $newType = Membership::typeFromString($rawType) ?? throw ApiError::message('Invalid type');
         $accessAll = self::accessAll($newType, $rawType, $permissions);
@@ -1848,6 +1854,7 @@ final readonly class OrganizationsController
     private static function validateGroupRequest(string $orgId, array $data): void
     {
         $collections = OrgCollection::findByOrganization($orgId)->pluck('uuid')->all();
+        self::checkListLength($data['collections'], static fn (): int => count($collections), 'Invalid collection', 'collections');
         foreach ($data['collections'] as $collection) {
             if (! in_array($collection['id'], $collections, true)) {
                 throw ApiError::message('Invalid collection', logMessage: 'Collection '.EscapeDebug::of($collection['id'])." does not belong to organization {$orgId}!");
@@ -1855,6 +1862,7 @@ final readonly class OrganizationsController
         }
 
         $members = Membership::findByOrg($orgId)->pluck('uuid')->all();
+        self::checkListLength($data['users'], static fn (): int => count($members), 'Invalid member', 'members');
         foreach ($data['users'] as $memberId) {
             if (! in_array($memberId, $members, true)) {
                 throw ApiError::message('Invalid member', logMessage: 'Member '.EscapeDebug::of($memberId)." does not belong to organization {$orgId}!");
@@ -2128,6 +2136,7 @@ final readonly class OrganizationsController
         self::validateGroups($orgId, $groups);
 
         $members = Membership::findByOrg($orgId)->pluck('uuid')->all();
+        self::checkListLength($users, static fn (): int => count($members), 'Invalid member', 'members');
         foreach ($users as $user) {
             if (! in_array($user['id'], $members, true)) {
                 throw ApiError::message('Invalid member', logMessage: 'Member '.EscapeDebug::of($user['id'])." does not belong to organization {$orgId}!");
@@ -2143,10 +2152,29 @@ final readonly class OrganizationsController
     private static function validateGroups(string $orgId, array $groups): void
     {
         $orgGroups = self::groupIds($orgId);
+        self::checkListLength($groups, static fn (): int => count($orgGroups), 'Invalid group', 'groups');
         foreach ($groups as $group) {
             if (! in_array($group['id'], $orgGroups, true)) {
                 throw ApiError::message('Invalid group', logMessage: 'Group '.EscapeDebug::of($group['id'])." does not belong to organization {$orgId}!");
             }
+        }
+    }
+
+    /**
+     * Kennword: a list of an organization's collections, groups or members
+     * that is longer than the organization has names one twice or one of
+     * another organization, and is refused with the message for an unknown
+     * one. Upstream writes an entry as often as it is sent.
+     *
+     * @param  list<mixed>  $list
+     * @param  Closure(): int  $existing  How many the organization has
+     *
+     * @throws ApiError
+     */
+    private static function checkListLength(array $list, Closure $existing, string $message, string $what): void
+    {
+        if ($list !== [] && count($list) > $existing()) {
+            throw ApiError::message($message, logMessage: "The request names more {$what} than the organization has");
         }
     }
 

@@ -8,6 +8,7 @@ use App\Auth\LoginClaims;
 use App\Models\Cipher;
 use App\Models\Device;
 use App\Models\Folder;
+use App\Models\Group;
 use App\Models\Membership;
 use App\Models\OrgCollection;
 use App\Models\User;
@@ -39,7 +40,7 @@ class ItemLimitTest extends TestCase
 
     protected function vaultwardenEnvironment(): array
     {
-        return ['PASSWORD_ITERATIONS' => '100000'];
+        return ['PASSWORD_ITERATIONS' => '100000', 'ORG_GROUPS_ENABLED' => 'true'];
     }
 
     protected function setUp(): void
@@ -207,6 +208,58 @@ class ItemLimitTest extends TestCase
         $this->assertSame(42, Membership::query()->where('org_uuid', $org)->count());
     }
 
+    public function test_lists_of_access_name_no_more_than_the_organization_has(): void
+    {
+        $org = $this->organization();
+        $collection = (string) OrgCollection::findByOrganization($org)->first()?->uuid;
+        $owner = (string) Membership::findByUserAndOrg($this->user->uuid, $org)?->uuid;
+        $group = $this->postJson("/api/organizations/{$org}/groups", ['name' => '2.group', 'accessAll' => false, 'collections' => [], 'users' => []], $this->auth)
+            ->assertStatus(200)->json('id');
+        $this->assertIsString($group);
+        $invited = 0;
+        $invite = fn (array $fields = []): TestResponse => $this->postJson("/api/organizations/{$org}/users/invite",
+            ['emails' => ['invited'.++$invited.'@example.com'], 'groups' => [], 'type' => 2, 'collections' => [], ...$fields], $this->auth);
+        $invite()->assertStatus(200);
+        $member = (string) Membership::query()->where('org_uuid', $org)->where('uuid', '!=', $owner)->first()?->uuid;
+        // Each id as often as asked.
+        $access = static fn (string $id, int $count): array => array_fill(0, $count, ['id' => $id, 'readOnly' => false, 'hidePasswords' => false, 'manage' => false]);
+        $members = static fn (int $count): array => array_slice([...array_fill(0, max(0, $count - 1), $member), $owner], 0, $count);
+        $collections = static fn (): int => OrgCollection::countByOrg($org);
+        $groups = static fn (): int => Group::countByOrg($org);
+        $memberships = static fn (): int => Membership::countByOrg($org);
+
+        foreach ([
+            ['PUT', "/api/organizations/{$org}/users/{$member}", static fn (int $n): array => ['type' => 2, 'collections' => $access($collection, $n), 'groups' => []],
+                $collections, 'Collection not found in Organization'],
+            ['PUT', "/api/organizations/{$org}/users/{$member}", static fn (int $n): array => ['type' => 2, 'collections' => [], 'groups' => array_fill(0, $n, $group)],
+                $groups, 'Group not found in Organization'],
+            ['PUT', "/api/organizations/{$org}/groups/{$group}", static fn (int $n): array => ['name' => '2.group', 'accessAll' => false, 'collections' => $access($collection, $n),
+                'users' => []], $collections, 'Invalid collection'],
+            ['PUT', "/api/organizations/{$org}/groups/{$group}", static fn (int $n): array => ['name' => '2.group', 'accessAll' => false, 'collections' => [],
+                'users' => $members($n)], $memberships, 'Invalid member'],
+            ['POST', "/api/organizations/{$org}/groups", static fn (int $n): array => ['name' => '2.more', 'accessAll' => false, 'collections' => $access($collection, $n),
+                'users' => []], $collections, 'Invalid collection'],
+            ['POST', "/api/organizations/{$org}/groups", static fn (int $n): array => ['name' => '2.more', 'accessAll' => false, 'collections' => [],
+                'users' => $members($n)], $memberships, 'Invalid member'],
+            ['PUT', "/api/organizations/{$org}/collections/{$collection}", static fn (int $n): array => ['name' => '2.first', 'groups' => $access($group, $n), 'users' => []],
+                $groups, 'Invalid group'],
+            ['PUT', "/api/organizations/{$org}/collections/{$collection}", static fn (int $n): array => ['name' => '2.first', 'groups' => [], 'users' => $access($owner, $n)],
+                $memberships, 'Invalid member'],
+            ['POST', "/api/organizations/{$org}/collections/bulk-access", static fn (int $n): array => ['collectionIds' => [$collection], 'groups' => $access($group, $n),
+                'users' => []], $groups, 'Invalid group'],
+            ['POST', "/api/organizations/{$org}/collections/bulk-access", static fn (int $n): array => ['collectionIds' => [$collection], 'groups' => [],
+                'users' => $access($owner, $n)], $memberships, 'User is not part of organization'],
+            ['POST', "/api/organizations/{$org}/collections", static fn (int $n): array => ['name' => '2.more', 'groups' => $access($group, $n), 'users' => []],
+                $groups, 'Invalid group'],
+            ['POST', "/api/organizations/{$org}/collections", static fn (int $n): array => ['name' => '2.more', 'groups' => [], 'users' => $access($owner, $n)],
+                $memberships, 'Invalid member'],
+        ] as [$method, $path, $body, $existing, $message]) {
+            $this->assertNoLongerThanTheOrganization(fn (int $n): TestResponse => $this->json($method, $path, $body($n), $this->auth), $existing, $message, "{$method} {$path}");
+        }
+        $this->assertNoLongerThanTheOrganization(static fn (int $n): TestResponse => $invite(['collections' => $access($collection, $n)]), $collections, 'Invalid collection', 'invite');
+        $this->assertNoLongerThanTheOrganization(static fn (int $n): TestResponse => $invite(['groups' => array_fill(0, $n, $group)]), $groups, 'Invalid group', 'invite');
+    }
+
     public function test_an_organization_import_is_limited(): void
     {
         $org = $this->organization();
@@ -256,6 +309,23 @@ class ItemLimitTest extends TestCase
         $this->assertSame($queries, $this->queries(fn () => $this->json($method, $path, $body(30), $this->auth)), $route);
         $this->assertNotSame(sprintf($message, 2), self::message($this->json($method, $path, $body(2), $this->auth)), $route);
         config(['vaultwarden.item_limits.bulk' => null]);
+    }
+
+    /**
+     * A list one longer than the organization has is refused before any
+     * entry is looked up; one as long passes.
+     *
+     * @param  Closure(int): TestResponse<Response>  $request  With a list this long
+     * @param  Closure(): int  $existing  How many the organization has
+     */
+    private function assertNoLongerThanTheOrganization(Closure $request, Closure $existing, string $message, string $route): void
+    {
+        $count = $existing();
+        $request($count + 1)->assertStatus(400)->assertJsonPath('message', $message);
+        $queries = $this->queries(static fn () => $request($count + 1));
+        $this->assertGreaterThan(0, $queries);
+        $this->assertSame($queries, $this->queries(static fn () => $request($count + 30)), $route);
+        $this->assertNotSame($message, self::message($request($count)), $route);
     }
 
     /**
