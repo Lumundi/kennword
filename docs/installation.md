@@ -77,8 +77,8 @@ archive of any commit [yourself](#building-an-archive).
 2. Let the user PHP runs as write to `data/`, `storage/` and `bootstrap/cache/` (see
    [Permissions](#permissions)). Uploaded by FTP, the files usually belong to that user already.
 3. Copy `.env.example` to `.env` and set at least `DOMAIN` (see [Configuring it](#configuring-it), also
-   for `DATABASE_URL`). Only the user PHP runs as should be able to read it (`chmod 600 .env`, or the FTP
-   client's permission setting).
+   for `DATABASE_URL`). Only the user PHP runs as should be able to read it: that user owns it, with
+   `chmod 600 .env` or the FTP client's permission setting.
 4. In a shell on the server, in the folder, create the application key and the database schema:
 
    ```bash
@@ -195,6 +195,15 @@ backups of the database made in the admin panel. Files you copy from elsewhere, 
 data folder, keep their modes: `php artisan kennword:check` names those that other users can read, and
 `chmod 600` fixes them.
 
+Everything else follows the umask of PHP's user, which usually lets every user of the server read it:
+attachments and Sends in `data/`, and the log, `storage/logs/laravel.log`, which records e-mail
+addresses and IP addresses of logins, failed attempts and admin sessions. Close both folders to other
+users:
+
+```bash
+chmod 700 data storage
+```
+
 ### When the host serves the whole folder
 
 Some shared hosts serve a fixed folder and cannot point the document root at `public/`. Serving the
@@ -214,11 +223,12 @@ Vaultwarden accepts attachments and Sends up to 525 MB. Let PHP accept them as w
 
 ```ini
 upload_max_filesize = 525M
-post_max_size = 0          ; or anything above 525M
-max_input_time = 300       ; slow uploads of large files
-max_file_uploads = 2       ; the clients send one file per request
-expose_php = Off           ; Vaultwarden sends no X-Powered-By header
-display_errors = Off       ; errors belong in the log, not in responses
+post_max_size = 0                ; or anything above 525M
+max_input_time = 300             ; slow uploads of large files
+max_file_uploads = 2             ; the clients send one file per request
+expose_php = Off                 ; Vaultwarden sends no X-Powered-By header
+display_errors = Off             ; errors belong in the log, not in responses
+zend.exception_ignore_args = On  ; stack traces in the log without the values of arguments
 ```
 
 PHP stores the files of a multipart request in `upload_tmp_dir` before Kennword sees the request,
@@ -252,6 +262,8 @@ server {
     # ssl_certificate ...;
     # Browsers then use HTTPS only for this host, for a year.
     add_header Strict-Transport-Security "max-age=31536000" always;
+    # No version of nginx in the Server header and on its error pages.
+    server_tokens off;
 
     client_max_body_size 525M;
 
@@ -262,6 +274,8 @@ server {
     location = /index.php {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        # The client's address, in place of an X-Real-IP header the client sent itself.
+        fastcgi_param HTTP_X_REAL_IP $remote_addr;
         fastcgi_pass unix:/run/php/php8.5-fpm.sock;
         fastcgi_hide_header X-Powered-By;
     }
@@ -271,6 +285,10 @@ server {
     }
 }
 ```
+
+Kennword takes the client's address from the `X-Real-IP` header (`IP_HEADER`) when the request comes from
+a local address (`IP_HEADER_TRUSTED_PROXIES=local`), such as a client in the same network. nginx passes
+the headers of a request on to PHP, so the example replaces that one with the address nginx sees.
 
 ### Apache
 
@@ -292,17 +310,37 @@ Point the document root at `public` and allow its `.htaccess`, which needs `mod_
     # SSLEngine on ...
     # Browsers then use HTTPS only for this host, for a year (needs mod_headers).
     Header always set Strict-Transport-Security "max-age=31536000"
+    # The client's address, in place of an X-Real-IP header the client sent itself, as for nginx.
+    RequestHeader set X-Real-IP "expr=%{REMOTE_ADDR}"
 </VirtualHost>
 ```
 
-The `.htaccess` also passes the `Authorization` header on to PHP, which the clients' tokens need.
+The `.htaccess` also passes the `Authorization` header on to PHP, which the clients' tokens need. In the
+main configuration, `ServerTokens Prod` and `ServerSignature Off` keep the version of Apache out of the
+`Server` header and its error pages.
 
 ### Behind a reverse proxy
 
-If another proxy sits in front, set `IP_HEADER` and `IP_HEADER_TRUSTED_PROXIES` as for Vaultwarden, so
-that the rate limits and logs see the client's address. The default, `local`, covers a proxy on the same
-host or in a private network; one at any other address must be listed
-([Configuration](configuration.md#differences-from-vaultwarden)).
+If another proxy sits in front of nginx or Apache, the examples above hand PHP the proxy's address for
+every client. Let the web server take the client's address from the proxy instead, and from that proxy
+only, so that the rate limits and logs see it. With nginx's realip module, in the `server` block:
+
+```nginx
+set_real_ip_from 192.0.2.10;   # the proxy's address
+real_ip_header X-Real-IP;      # the header the proxy sets
+```
+
+With Apache's `mod_remoteip`, in the `VirtualHost`:
+
+```apache
+RemoteIPHeader X-Real-IP
+RemoteIPInternalProxy 192.0.2.10
+```
+
+`$remote_addr` and `REMOTE_ADDR` then hold the client's address, and the examples pass it on. Where the
+proxy talks to PHP without such a web server in between, set `IP_HEADER` and `IP_HEADER_TRUSTED_PROXIES`
+as for Vaultwarden instead. The default, `local`, covers a proxy on the same host or in a private network;
+one at any other address must be listed ([Configuration](configuration.md#differences-from-vaultwarden)).
 
 ### Access log
 
@@ -451,8 +489,9 @@ With Apache 2.4.47 or newer, `mod_proxy` and `mod_proxy_http`:
 
 ```apache
 ProxyPass /notifications/ http://127.0.0.1:3012/notifications/ upgrade=websocket
-RequestHeader set X-Real-IP "%{REMOTE_ADDR}s"
 ```
+
+The `RequestHeader` line of the `VirtualHost` [above](#apache) hands the daemon the client's address too.
 
 The daemon reads the client's address from `IP_HEADER` like Vaultwarden (`X-Real-IP` from a local proxy
 by default); the anonymous hub allows 25 connections per address and 200 in all. It is a single PHP
