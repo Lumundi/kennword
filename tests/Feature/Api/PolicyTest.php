@@ -128,13 +128,32 @@ class PolicyTest extends TestCase
     {
         $org = $this->createOrganization();
         $this->putJson("/api/organizations/{$org}/policies/2", ['policy' => ['enabled' => true, 'data' => ['minLength' => 10]]], $this->owner)->assertStatus(200);
+        $this->putJson("/api/organizations/{$org}/policies/8", ['policy' => ['enabled' => false, 'data' => null]], $this->owner)->assertStatus(200);
+        $this->postJson("/api/organizations/{$org}/users/invite", ['emails' => ['new@example.com'], 'groups' => [], 'type' => 2], $this->owner)->assertStatus(200);
+        $invited = Membership::findByEmailAndOrg('new@example.com', $org);
+        $this->assertNotNull($invited);
         $jwt = $this->app->make(Jwt::class);
-        $token = fn (string $orgId): string => $jwt->encode(['nbf' => time(), 'exp' => time() + 60, 'iss' => $jwt->issuer(JwtIssuer::Invite), 'sub' => Random::uuid(),
-            'email' => 'new@example.com', 'org_id' => $orgId, 'member_id' => Random::uuid(), 'invited_by_email' => null]);
+        $token = fn (string $orgId, ?string $memberId = null, ?string $userId = null): string => $jwt->encode(['nbf' => time(), 'exp' => time() + 60,
+            'iss' => $jwt->issuer(JwtIssuer::Invite), 'sub' => $userId ?? $invited->user_uuid, 'email' => 'new@example.com', 'org_id' => $orgId,
+            'member_id' => $memberId ?? $invited->uuid, 'invited_by_email' => null]);
+        $policies = fn (string $token): TestResponse => $this->get("/api/organizations/{$org}/policies/token?token={$token}");
 
-        $this->get("/api/organizations/{$org}/policies/token?token=".$token($org))->assertStatus(200)->assertJsonPath('data.0.data.minLength', 10);
+        // Only the policies that are on (Vaultwarden 1.37.5 shows all of them).
+        $policies($token($org))->assertStatus(200)->assertJsonCount(1, 'data')->assertJsonPath('data.0.data.minLength', 10);
         $this->get("/api/organizations/{$org}/policies/token?token=".$token(Random::uuid()))
             ->assertStatus(400)->assertJsonPath('message', "Token doesn't match request organization");
+
+        // Only for a pending invitation of the token's user, which Vaultwarden 1.37.5 does not check.
+        $policies($token($org, memberId: Random::uuid()))->assertStatus(400)->assertJsonPath('message', 'Organization not found');
+        $policies($token($org, userId: Random::uuid()))->assertStatus(400)->assertJsonPath('message', 'Organization not found');
+        $invited->status = Membership::STATUS_ACCEPTED;
+        $invited->save();
+        $policies($token($org))->assertStatus(400)->assertJsonPath('message', 'Organization not found');
+        $invited->status = Membership::STATUS_INVITED;
+        $invited->save();
+        $this->delete("/api/organizations/{$org}/users/{$invited->uuid}", [], $this->owner)->assertStatus(200);
+        $policies($token($org))->assertStatus(400)->assertJsonPath('message', 'Organization not found');
+
         $this->get('/api/organizations/00000000-0000-0000-0000-000000000000/policies/token?token='.$token('00000000-0000-0000-0000-000000000000'))
             ->assertStatus(200)->assertContent('{}');
         // Without a token, the next route answers: its guard first, then no type "token".

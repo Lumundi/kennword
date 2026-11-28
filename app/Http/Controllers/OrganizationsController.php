@@ -1339,7 +1339,19 @@ final readonly class OrganizationsController
             return Json::response(new stdClass);
         }
 
-        $policies = OrgPolicy::findByOrg($orgId)->map(static fn (OrgPolicy $policy): array => $policy->toApi())->all();
+        // As Vaultwarden's main does since b12874bd: only a pending invitation of the token's user
+        // may read the policies, and only those that are on. Vaultwarden 1.37.5 shows all of them to
+        // any invitation token of the organization until it expires, also after it was revoked.
+        $memberId = $claims['member_id'];
+        $member = (is_string($memberId) ? Membership::findByUuidAndOrg($memberId, $orgId) : null)
+            ?? throw ApiError::message('Organization not found', logMessage: 'The invited membership no longer exists');
+        if ($member->user_uuid !== $claims['sub'] || $member->status !== Membership::STATUS_INVITED) {
+            throw ApiError::message('Organization not found', logMessage: 'The membership is not a pending invitation of this user');
+        }
+
+        $policies = OrgPolicy::findByOrg($orgId)
+            ->filter(static fn (OrgPolicy $policy): bool => $policy->enabled)
+            ->map(static fn (OrgPolicy $policy): array => $policy->toApi())->all();
 
         return Json::response(Json::sorted(['data' => array_values($policies), 'object' => 'list', 'continuationToken' => null]));
     }

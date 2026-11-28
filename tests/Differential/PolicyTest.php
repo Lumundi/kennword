@@ -120,8 +120,17 @@ class PolicyTest extends DifferentialTestCase
             [$owner] = CipherTest::session($server, 'token-policies-owner@example.com');
             $org = $server->json('POST', '/api/organizations', OrganizationTest::org(), $owner)->jsonString('id');
             $server->json('PUT', "/api/organizations/{$org}/policies/2", ['policy' => ['enabled' => true, 'data' => ['minLength' => 10]]], $owner);
-            $invite = fn (string $orgId): string => $this->signedToken('invite', ['nbf' => time() - 10, 'exp' => time() + 3600, 'sub' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-                'email' => 'invited@example.com', 'org_id' => $orgId, 'member_id' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'invited_by_email' => null]);
+            // A pending invitation: Kennword shows the policies only to the token of one, Vaultwarden 1.37.5
+            // to any token of the organization, and only those that are on (docs/configuration.md).
+            $server->json('POST', "/api/organizations/{$org}/users/invite", ['emails' => ['token-policies-invited@example.com'], 'groups' => [], 'type' => 2], $owner);
+            $invited = [];
+            foreach ((array) $server->send('GET', "/api/organizations/{$org}/users", $owner)->json('data') as $member) {
+                if (is_array($member) && ($member['email'] ?? null) === 'token-policies-invited@example.com') {
+                    $invited = $member;
+                }
+            }
+            $invite = fn (string $orgId): string => $this->signedToken('invite', ['nbf' => time() - 10, 'exp' => time() + 3600, 'sub' => $invited['userId'] ?? '',
+                'email' => 'token-policies-invited@example.com', 'org_id' => $orgId, 'member_id' => $invited['id'] ?? '', 'invited_by_email' => null]);
             $steps = [];
 
             $steps['list'] = $server->send('GET', "/api/organizations/{$org}/policies/token?token=".$invite($org));

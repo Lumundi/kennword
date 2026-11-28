@@ -208,6 +208,11 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
   - The SSO login checks the client's PKCE verifier against the stored challenge itself, also with
     `SSO_PKCE=true`, where the verifier goes to the provider as well. Vaultwarden checks it only with
     `SSO_PKCE=false` and otherwise relies on the provider, which may ignore PKCE.
+  - The policies an invitation shows before the invited person has an account
+    (`/api/organizations/{id}/policies/token`) are only those that are on, and only for a pending
+    invitation of the user the token names (otherwise `Organization not found`), as in Vaultwarden's
+    `main` since b12874bd. Vaultwarden 1.37.5 shows all of them to any invitation token of the
+    organization until it expires, also after the invitation was revoked.
 - **Development routes.** Vaultwarden's debug builds serve static files from the source tree at
   `/vw_static/`; release builds do not, and neither does Kennword.
 - **Caches.** Do not cache Laravel's configuration or routes (see
