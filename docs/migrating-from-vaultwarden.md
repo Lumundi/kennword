@@ -37,12 +37,15 @@ php artisan kennword:check
 It changes nothing. It looks at:
 
 - **the settings:** whether Vaultwarden would accept them, which settings `config.json` holds and which
-  of them it overrides in the environment, environment variables with invalid values, `DOMAIN`, and
-  `ROCKET_*` settings that have no effect here;
+  of them it overrides in the environment, environment variables with invalid values, `DOMAIN`,
+  `SIGNUPS_VERIFY` without mail (which verifies nothing), and `ROCKET_*` settings that have no effect
+  here;
 - **the data folder:** whether `DATA_FOLDER` and the folders for attachments, Sends, icons and temporary
   files exist and PHP can write to them, whether they are relative (Vaultwarden resolves relative paths
   against its working directory, Kennword against its own folder), whether the RSA key is there
-  and readable, the web vault, and PHP's upload limits;
+  and readable, the web vault, and PHP's upload limits. These are the limits of PHP on the command
+  line, where the check runs; the web server's PHP (PHP-FPM, for example) may read another `php.ini`,
+  so check them there too;
 - **the database:** the migrations booked in Diesel's table against the ones Kennword knows, and
   the schema against the one Vaultwarden creates (`parity/schema/<type>.json`), table by table and
   column by column;

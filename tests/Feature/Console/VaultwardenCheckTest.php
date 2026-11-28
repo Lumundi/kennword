@@ -175,6 +175,26 @@ class VaultwardenCheckTest extends TestCase
         $this->assertPrivate($output, []);
     }
 
+    #[DataProvider('drivers')]
+    public function test_sign_up_verification_without_mail_and_the_upload_limits(string $driver): void
+    {
+        $this->installation($driver);
+        $this->changeVaultwardenEnvironment(['SIGNUPS_VERIFY' => 'true']);
+
+        [$status, $output] = $this->check();
+
+        $this->assertSame(0, $status, $output);
+        $this->assertMatchesRegularExpression('/SIGNUPS_VERIFY \.+ on, without mail/', $output);
+        $this->assertMatchesRegularExpression('/PHP upload limits \(command line\) .*(large enough|too small)/', $output);
+        $this->assertStringContainsString('The web server\'s PHP (PHP-FPM, for example) may read another php.ini', $output);
+
+        $this->changeVaultwardenEnvironment(['SMTP_HOST' => 'smtp.example.com', 'SMTP_FROM' => 'vault@example.com']);
+        [$status, $output] = $this->check();
+        $this->assertSame(0, $status, $output);
+        $this->assertStringNotContainsString('SIGNUPS_VERIFY', $output);
+        $this->assertPrivate($output, ['smtp.example.com', 'vault@example.com']);
+    }
+
     public function test_settings_vaultwarden_would_refuse(): void
     {
         $this->installation('sqlite');

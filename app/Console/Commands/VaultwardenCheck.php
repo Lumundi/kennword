@@ -152,6 +152,10 @@ class VaultwardenCheck extends Command
         } else {
             $this->warning('DOMAIN', 'not set', 'Set the DOMAIN Vaultwarden had: security keys and the links in mails and attachments depend on it.');
         }
+        if ($config->bool('signups_verify') && ! $config->mailEnabled()) {
+            $this->warning('SIGNUPS_VERIFY', 'on, without mail', 'New accounts are only asked to verify their address by mail: without SMTP or sendmail, '
+                .'sign-ups are not verified at all, here as in Vaultwarden. Set up mail, or turn SIGNUPS_VERIFY off.');
+        }
         $rocket = array_filter(array_keys(getenv()), static fn (string $name): bool => str_starts_with($name, 'ROCKET_'));
         if ($rocket !== []) {
             $this->note('Ignored here', implode(', ', $rocket).' (the web server takes their place)');
@@ -223,11 +227,13 @@ class VaultwardenCheck extends Command
         $limits = ['upload_max_filesize' => self::bytes((string) ini_get('upload_max_filesize')), 'post_max_size' => self::bytes((string) ini_get('post_max_size'))];
         $small = array_filter($limits, static fn (int $bytes, string $name): bool => $name === 'post_max_size' ? $bytes !== 0 && $bytes <= 525 * 1024 * 1024 : $bytes < 525 * 1024 * 1024, ARRAY_FILTER_USE_BOTH);
         if ($small === []) {
-            $this->ok('PHP upload limits', 'large enough');
+            $this->ok('PHP upload limits (command line)', 'large enough');
         } else {
-            $this->warning('PHP upload limits', implode(', ', array_keys($small)).' too small',
-                'Vaultwarden takes files up to 525 MB: set upload_max_filesize=525M and post_max_size above it, for the web server\'s PHP too.');
+            $this->warning('PHP upload limits (command line)', implode(', ', array_keys($small)).' too small',
+                'Vaultwarden takes files up to 525 MB: set upload_max_filesize=525M and post_max_size above it.');
         }
+        $this->line('    These are the settings of PHP on the command line. The web server\'s PHP (PHP-FPM, for example) may read another php.ini: '
+            .'check upload_max_filesize and post_max_size there too.');
     }
 
     /**
