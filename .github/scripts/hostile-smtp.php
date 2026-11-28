@@ -6,11 +6,13 @@
  *
  * - starttls: offers STARTTLS and appends replies of its own to the reply to it, in the
  *   same write, as someone between client and server could; it never starts TLS.
+ * - helo: refuses EHLO and accepts HELO and everything after it, as someone between
+ *   client and server could, so that STARTTLS is never offered.
  * - endless-line: greets with a line that does not end.
  * - endless-reply: greets with a reply whose lines do not stop ("220-...").
  *
  * Each command it receives is appended to <log>, when given, and "EOF" once the client
- * has closed the connection (starttls only).
+ * has closed the connection (starttls and helo only).
  *
  * Usage: php hostile-smtp.php <port> <mode> [log]
  */
@@ -61,6 +63,34 @@ while (true) {
             // Take whatever else comes, until the client gives up.
             while ($received($client) !== false) {
             }
+            if ($log !== null) {
+                file_put_contents($log, "EOF\n", FILE_APPEND);
+            }
+            break;
+        case 'helo':
+            fwrite($client, "220 localhost ESMTP\r\n");
+            if (($line = $received($client)) === false) {
+                // A probe whether the server is up.
+                break;
+            }
+            $data = false;
+            do {
+                if ($data) {
+                    if ($line === ".\r\n") {
+                        $data = false;
+                        fwrite($client, "250 OK\r\n");
+                    }
+                    continue;
+                }
+                $command = strtoupper(substr($line, 0, 4));
+                $data = $command === 'DATA';
+                fwrite($client, match ($command) {
+                    'EHLO' => "502 5.5.1 Command not implemented\r\n",
+                    'DATA' => "354 Go ahead\r\n",
+                    'QUIT' => "221 Bye\r\n",
+                    default => "250 OK\r\n",
+                });
+            } while (($line = $received($client)) !== false);
             if ($log !== null) {
                 file_put_contents($log, "EOF\n", FILE_APPEND);
             }

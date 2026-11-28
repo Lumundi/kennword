@@ -146,7 +146,8 @@ final class DeadlineStream extends AbstractStream
         // Nothing may follow the reply to STARTTLS before the handshake (lettre b404122f, like Postfix's
         // CVE-2011-0411). What is buffered came in plaintext and would be read afterwards as if it had
         // come over TLS, so whoever sits in between could answer EHLO, AUTH, MAIL, RCPT and DATA.
-        // Give up on the connection without sending anything else in the clear.
+        // Give up on the connection without sending anything else in the clear. Symfony Mailer asks
+        // hasPendingData() the same before it calls this since 8.1.12; this stays for the stream's sake.
         if ($this->buffer !== '' || stream_get_meta_data($stream)['unread_bytes'] > 0) {
             $this->terminate();
 

@@ -94,13 +94,45 @@ class SmtpTransportTest extends TestCase
         $port = $this->start(dirname(__DIR__, 3).'/.github/scripts/hostile-smtp.php', 'starttls', $log);
         $this->changeVaultwardenEnvironment(['SMTP_PORT' => (string) $port, 'SMTP_SECURITY' => 'starttls']);
 
-        $this->assertStringContainsString('Unexpected data after the STARTTLS reply', $this->sendError());
+        // Symfony Mailer checks this itself since 8.1.12 (CVE-2026-133755), before DeadlineStream does.
+        $this->assertMatchesRegularExpression(
+            '/the server sent unexpected data before the TLS handshake|Unexpected data after the STARTTLS reply/',
+            $this->sendError(),
+        );
 
         // The connection is closed, and nothing else went out in the clear.
+        $this->assertSame("STARTTLS\r\nEOF\n", $this->afterEhlo($log));
+    }
+
+    /**
+     * With SMTP_SECURITY=starttls, someone between client and server may refuse EHLO, so that
+     * the client falls back to HELO, which offers no STARTTLS. The mail may not go out in the
+     * clear (Symfony Mailer's CVE-2026-133751; lettre never falls back to HELO).
+     */
+    public function test_a_refused_ehlo_does_not_lead_to_plaintext(): void
+    {
+        $this->folder = sys_get_temp_dir().'/vw-smtp-'.bin2hex(random_bytes(6));
+        mkdir($this->folder);
+        $log = "{$this->folder}/commands";
+        $port = $this->start(dirname(__DIR__, 3).'/.github/scripts/hostile-smtp.php', 'helo', $log);
+        $this->changeVaultwardenEnvironment(['SMTP_PORT' => (string) $port, 'SMTP_SECURITY' => 'starttls']);
+
+        $this->assertStringContainsString('TLS required but neither TLS or STARTTLS are in use', $this->sendError());
+        $this->assertSame("EOF\n", $this->afterEhlo($log));
+    }
+
+    /**
+     * What the server of <log> received after the first EHLO, once the client has hung up.
+     */
+    private function afterEhlo(string $log): string
+    {
         for ($attempt = 0; $attempt < 50 && ! str_contains((string) @file_get_contents($log), 'EOF'); $attempt++) {
             usleep(20_000);
         }
-        $this->assertMatchesRegularExpression('/\AEHLO \S+\r\nSTARTTLS\r\nEOF\n\z/', (string) file_get_contents($log));
+        $received = (string) file_get_contents($log);
+        $this->assertMatchesRegularExpression('/\AEHLO \S+\r\n/', $received);
+
+        return (string) preg_replace('/\AEHLO \S+\r\n/', '', $received);
     }
 
     /**

@@ -188,9 +188,10 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     only one and passes the client's own header on to PHP. A proxy at another address that is not global
     (in the benchmarking range `198.18.0.0/15`, for example) must be listed.
   - Mail takes lettre 0.11.24's checks of what the SMTP server sends, as Vaultwarden's `main` does since
-    4a0acc33: with `SMTP_SECURITY=starttls`, a session ends with `Unexpected data after the STARTTLS
-    reply.` when anything follows the reply to `STARTTLS` before the TLS handshake, and one reply may
-    take 100,000 bytes. Vaultwarden 1.37.5 uses lettre 0.11.23. This comes with the next pin anyway.
+    4a0acc33: with `SMTP_SECURITY=starttls`, a session ends with `Unable to connect with STARTTLS: the
+    server sent unexpected data before the TLS handshake.` when anything follows the reply to `STARTTLS`
+    before the TLS handshake, and one reply may take 100,000 bytes. Vaultwarden 1.37.5 uses lettre
+    0.11.23. This comes with the next pin anyway.
   - The SSO login matches the provider's identity (issuer and subject) exactly, byte for byte, and the
     address it links an existing account by exactly apart from case. Vaultwarden compares in the
     database, and MySQL and MariaDB compare with the column's collation, which by default ignores case
