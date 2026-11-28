@@ -44,8 +44,8 @@ return [
     | How many items one import or bulk action may carry (App\Support\ItemLimits):
     | a personal import (7000 unless set), an organization import (40000) and
     | a bulk delete, restore, move, share, archive or unarchive (500), as on
-    | Bitwarden's servers; the bulk limit also counts the collections one
-    | request selects. 0 lifts a limit.
+    | Bitwarden's servers; the bulk limit also counts the collections and
+    | members one request selects. 0 lifts a limit.
     |
     */
 

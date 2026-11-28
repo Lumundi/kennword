@@ -171,9 +171,11 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     Larger requests are refused with Bitwarden's messages, such as "You cannot import this much data at
     once." The limit of bulk actions also covers lists that Bitwarden's server takes at any length,
     as far as the web vault selects them: the items and collections of
-    `POST /api/ciphers/bulk-collections`, the collections that an item is created or shared into, and
-    the collections of a bulk delete or bulk access change (`You can only select up to 500 collections
-    at a time.`). `IMPORT_ITEM_LIMIT`, `ORG_IMPORT_ITEM_LIMIT` and `BULK_ITEM_LIMIT`, settings of Kennword's,
+    `POST /api/ciphers/bulk-collections`, the collections that an item is created or shared into, the
+    collections of a bulk delete or bulk access change (`You can only select up to 500 collections at
+    a time.`), and the members of a bulk action on members: confirm, reinvite, revoke, restore, remove,
+    and the public keys fetched before a confirmation (`You can only revoke up to 500 members at a
+    time.`). `IMPORT_ITEM_LIMIT`, `ORG_IMPORT_ITEM_LIMIT` and `BULK_ITEM_LIMIT`, settings of Kennword's,
     change the numbers of items (the assignments follow them, folders and collections stay at 2000);
     `0` lifts a limit. Vaultwarden and Bitwarden's self-hosted server have no such limits.
   - The session cookie of the admin panel is marked `Secure` whenever `DOMAIN` is an `https://`

@@ -664,6 +664,8 @@ final readonly class OrganizationsController
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
+        // Kennword: at most as many members as the web vault selects.
+        ItemLimits::checkBulk(count($ids), 'reinvite', noun: 'members');
 
         return self::bulkResponse($ids, 'OrganizationBulkConfirmResponseModel', 'reinvite', fn (string $id) => $this->reinvite($orgId, $id, $headers->user->email));
     }
@@ -692,6 +694,8 @@ final readonly class OrganizationsController
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
         $keys = $body->value('keys') === null ? null : $body->objectList('keys');
+        // Kennword: at most as many members as the web vault selects.
+        ItemLimits::checkBulk(count($keys ?? []), 'confirm', noun: 'members');
         $invites = array_map(static fn (Fields $invite): array => [$invite->optionalString('id'), $invite->optionalString('key')], $keys ?? []);
 
         $responses = [];
@@ -781,6 +785,8 @@ final readonly class OrganizationsController
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
+        // Kennword: at most as many members as the web vault selects.
+        ItemLimits::checkBulk(count($ids), 'remove', noun: 'members');
 
         return self::bulkResponse($ids, 'OrganizationBulkConfirmResponseModel', 'delete', fn (string $id) => $this->removeMember($orgId, $id, $headers));
     }
@@ -792,6 +798,8 @@ final readonly class OrganizationsController
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
+        // Kennword: at most as many members as the web vault selects.
+        ItemLimits::checkBulk(count($ids), 'fetch the keys of', noun: 'members');
 
         $keys = [];
         foreach ($ids as $id) {
@@ -824,6 +832,8 @@ final readonly class OrganizationsController
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
         $ids = $body->value('ids') === null ? null : $body->stringList('ids');
+        // Kennword: at most as many members as the web vault selects.
+        ItemLimits::checkBulk(count($ids ?? []), 'revoke', noun: 'members');
         if ($ids === null) {
             logger()->error('No users to revoke');
         }
@@ -850,6 +860,8 @@ final readonly class OrganizationsController
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
+        // Kennword: at most as many members as the web vault selects.
+        ItemLimits::checkBulk(count($ids), 'restore', noun: 'members');
 
         return self::bulkResponse($ids, 'OrganizationUserBulkResponseModel', 'restore', fn (string $id) => $this->restore($orgId, $id, $headers));
     }

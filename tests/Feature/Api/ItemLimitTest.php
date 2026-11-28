@@ -8,6 +8,7 @@ use App\Auth\LoginClaims;
 use App\Models\Cipher;
 use App\Models\Device;
 use App\Models\Folder;
+use App\Models\Membership;
 use App\Models\OrgCollection;
 use App\Models\User;
 use App\Support\Random;
@@ -159,6 +160,26 @@ class ItemLimitTest extends TestCase
         // Nothing was linked or created on the way.
         $this->assertSame(1, Cipher::query()->count());
         $this->assertSame(1, OrgCollection::findByOrganization($org)->count());
+    }
+
+    public function test_bulk_actions_on_members_take_the_bulk_limit(): void
+    {
+        $org = $this->organization();
+        $ids = static fn (int $count): array => array_map(static fn (): string => Random::uuid(), range(1, $count));
+
+        foreach ([
+            ['PUT', "/api/organizations/{$org}/users/revoke", 'revoke'],
+            ['PUT', "/api/organizations/{$org}/users/restore", 'restore'],
+            ['DELETE', "/api/organizations/{$org}/users", 'remove'],
+            ['POST', "/api/organizations/{$org}/users/reinvite", 'reinvite'],
+            ['POST', "/api/organizations/{$org}/users/public-keys", 'fetch the keys of'],
+        ] as [$method, $path, $action]) {
+            $this->assertLimited($method, $path, static fn (int $n): array => ['ids' => $ids($n)], "You can only {$action} up to %d members at a time.");
+        }
+        $this->assertLimited('POST', "/api/organizations/{$org}/users/confirm",
+            static fn (int $n): array => ['keys' => array_map(static fn (string $id): array => ['id' => $id, 'key' => '4.key'], $ids($n))],
+            'You can only confirm up to %d members at a time.');
+        $this->assertSame(1, Membership::query()->where('org_uuid', $org)->count());
     }
 
     public function test_an_organization_import_is_limited(): void
