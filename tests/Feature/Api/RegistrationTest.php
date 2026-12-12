@@ -5,6 +5,7 @@ namespace Tests\Feature\Api;
 use App\Http\Data\Body;
 use App\Mail\Transport;
 use App\Models\Invitation;
+use App\Models\SsoUser;
 use App\Models\User;
 use Tests\Attributes\Parity;
 use Tests\Concerns\UsesVaultwardenDatabase;
@@ -168,6 +169,31 @@ class RegistrationTest extends TestCase
         $this->postJson('/identity/accounts/register/finish', $base)->assertStatus(200);
         $this->postJson('/identity/accounts/register/finish', $base)
             ->assertStatus(400)->assertJsonPath('message', 'Registration not allowed or user already exists');
+    }
+
+    public function test_an_account_linked_to_sso_cannot_be_registered(): void
+    {
+        $linked = User::new('kim@example.com');
+        $linked->save();
+        SsoUser::new($linked->uuid, 'https://idp/kim')->save();
+        $unlinked = User::new('lee@example.com');
+        $unlinked->save();
+
+        foreach (['Kim@Example.com', 'lee@example.com'] as $email) {
+            $token = $this->tokenFor(strtolower($email));
+            $response = $this->postJson('/identity/accounts/register/finish', ['email' => strtolower($email), 'emailVerificationToken' => $token,
+                'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'h', 'key' => 'k']);
+
+            if ($email === 'lee@example.com') {
+                // Without a linked identity, an account without a master password may still get one.
+                $response->assertStatus(200);
+            } else {
+                $response->assertStatus(400)->assertJsonPath('message', 'Registration not allowed or user already exists');
+            }
+        }
+
+        $this->assertSame('', User::findByMail('kim@example.com')?->password_hash);
+        $this->assertTrue(User::findByMail('lee@example.com')?->checkValidPassword('h'));
     }
 
     #[Parity('config:SIGNUPS_ALLOWED')]

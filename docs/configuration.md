@@ -244,6 +244,11 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     invitation of the user the token names (otherwise `Organization not found`), as in Vaultwarden's
     `main` since b12874bd. Vaultwarden 1.37.5 shows all of them to any invitation token of the
     organization until it expires, also after the invitation was revoked.
+  - An account that an SSO identity is linked to cannot be registered (`Registration not allowed or
+    user already exists`), also while it has no master password yet, as in Vaultwarden's `main` since
+    edcbb6a2. Its owner sets the master password after logging in with SSO. Vaultwarden 1.37.5 lets
+    anyone with a verification token for the address register such an account and set its master
+    password.
   - An address with a NUL byte matches no account, on every database, and an SSO login whose identity
     or address from the provider holds one is refused (`The identity or the email from the provider
     contains a NUL byte`). Vaultwarden finds no account for such an address on PostgreSQL, which
