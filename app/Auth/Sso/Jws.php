@@ -106,7 +106,7 @@ final class Jws
         [$type, $hash] = self::ALGORITHMS[$algorithm] ?? [null, null];
 
         if ($type === 'oct') {
-            return is_string($key) && is_string($hash) && hash_equals(hash_hmac($hash, $this->signingInput, $key, true), $this->signature);
+            return is_string($key) && hash_equals(hash_hmac($hash, $this->signingInput, $key, true), $this->signature);
         }
         if (! $key instanceof stdClass) {
             return false;
