@@ -200,8 +200,9 @@ final readonly class Webauthn
             || ($credential->registrationPolicy === 'preferred' && $credential->userVerified))) {
             throw new WebauthnError('UserNotVerified');
         }
+        // The flags differ, so a credential that was not backup eligible now is: an upgrade.
         if ($credential->backupEligible !== $authData->backupEligible
-            && ! ($state->allowBackupEligibleUpgrade && ! $credential->backupEligible && $authData->backupEligible)) {
+            && ! ($state->allowBackupEligibleUpgrade && ! $credential->backupEligible)) {
             throw new WebauthnError('CredentialBackupEligibilityInconsistent');
         }
         if ($authData->backupState && ! $credential->backupEligible) {

@@ -252,9 +252,9 @@ final class HtmlTokenizer
             return $c;
         }
 
-        $c = $this->position < $this->length ? $this->input[$this->position++] : null;
+        $c = $this->nextInputByte();
         if ($this->lastCharacterWasCr && $c === "\n") {
-            $c = $this->position < $this->length ? $this->input[$this->position++] : null;
+            $c = $this->nextInputByte();
         }
         if ($c === "\r") {
             $this->lastCharacterWasCr = true;
@@ -264,6 +264,14 @@ final class HtmlTokenizer
         }
 
         return $c;
+    }
+
+    /**
+     * The next byte of the input as it is, or null at its end.
+     */
+    private function nextInputByte(): ?string
+    {
+        return $this->position < $this->length ? $this->input[$this->position++] : null;
     }
 
     /**

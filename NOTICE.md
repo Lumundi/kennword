@@ -268,6 +268,7 @@ All runtime licenses are compatible with the AGPL-3.0: MIT, BSD-3-Clause and Apa
 | `symfony/mailer` | MIT | <https://github.com/symfony/mailer> |
 | `symfony/mime` | MIT | <https://github.com/symfony/mime> |
 | `symfony/polyfill-ctype` | MIT | <https://github.com/symfony/polyfill-ctype> |
+| `symfony/polyfill-deepclone` | MIT | <https://github.com/symfony/polyfill-deepclone> |
 | `symfony/polyfill-intl-grapheme` | MIT | <https://github.com/symfony/polyfill-intl-grapheme> |
 | `symfony/polyfill-intl-idn` | MIT | <https://github.com/symfony/polyfill-intl-idn> |
 | `symfony/polyfill-intl-normalizer` | MIT | <https://github.com/symfony/polyfill-intl-normalizer> |
@@ -278,7 +279,6 @@ All runtime licenses are compatible with the AGPL-3.0: MIT, BSD-3-Clause and Apa
 | `symfony/polyfill-php85` | MIT | <https://github.com/symfony/polyfill-php85> |
 | `symfony/polyfill-php86` | MIT | <https://github.com/symfony/polyfill-php86> |
 | `symfony/polyfill-time` | MIT | <https://github.com/symfony/polyfill-time> |
-| `symfony/polyfill-uuid` | MIT | <https://github.com/symfony/polyfill-uuid> |
 | `symfony/process` | MIT | <https://github.com/symfony/process> |
 | `symfony/routing` | MIT | <https://github.com/symfony/routing> |
 | `symfony/service-contracts` | MIT | <https://github.com/symfony/service-contracts> |
@@ -291,7 +291,7 @@ All runtime licenses are compatible with the AGPL-3.0: MIT, BSD-3-Clause and Apa
 | `vlucas/phpdotenv` | BSD-3-Clause | <https://github.com/phpdotenv/phpdotenv> |
 | `voku/portable-ascii` | MIT | <https://github.com/voku/portable-ascii> |
 
-### Development (37)
+### Development (38)
 
 | Package | License | Source |
 |---|---|---|
@@ -331,6 +331,7 @@ All runtime licenses are compatible with the AGPL-3.0: MIT, BSD-3-Clause and Apa
 | `sebastian/recursion-context` | BSD-3-Clause | <https://github.com/sebastianbergmann/recursion-context> |
 | `sebastian/type` | BSD-3-Clause | <https://github.com/sebastianbergmann/type> |
 | `sebastian/version` | BSD-3-Clause | <https://github.com/sebastianbergmann/version> |
+| `sebastian/version-requirement` | BSD-3-Clause | <https://github.com/sebastianbergmann/version-requirement> |
 | `staabm/side-effects-detector` | MIT | <https://github.com/staabm/side-effects-detector> |
 
 ## Client tests
