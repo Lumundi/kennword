@@ -38,6 +38,7 @@ use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\OrgPolicy;
 use App\Models\Send;
+use App\Models\SsoUser;
 use App\Models\User;
 use App\Notifications\Notify;
 use App\Support\CheckedInt;
@@ -185,9 +186,10 @@ final readonly class AccountsController
         $passwordHint = self::cleanPasswordHint($data->masterPasswordHint);
         $this->enforcePasswordHintSetting($passwordHint);
 
-        $user = User::findByMail($email);
+        [$user, $ssoUser] = SsoUser::findByMail($email) ?? [null, null];
         if ($user !== null) {
-            if ($user->password_hash !== '') {
+            // An account that an identity provider is linked to gets its master password after logging in with SSO.
+            if ($user->password_hash !== '' || $ssoUser !== null) {
                 throw ApiError::message('Registration not allowed or user already exists');
             }
 
