@@ -305,7 +305,6 @@ All runtime licenses are compatible with the AGPL-3.0: MIT, BSD-3-Clause and Apa
 | `laravel/pao` | MIT | <https://github.com/laravel/pao> |
 | `laravel/pint` | MIT | <https://github.com/laravel/pint> |
 | `mockery/mockery` | BSD-3-Clause | <https://github.com/mockery/mockery> |
-| `myclabs/deep-copy` | MIT | <https://github.com/myclabs/DeepCopy> |
 | `nunomaduro/collision` | MIT | <https://github.com/nunomaduro/collision> |
 | `phar-io/manifest` | BSD-3-Clause | <https://github.com/phar-io/manifest> |
 | `phar-io/version` | BSD-3-Clause | <https://github.com/phar-io/version> |
