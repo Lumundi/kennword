@@ -164,6 +164,37 @@ class ScheduledJobsTest extends TestCase
         $this->assertSame('Emergency access request for Grace approved', $this->mails->last('gus@example.com')['subject']);
     }
 
+    /**
+     * GHSA-9pjj-f9g5-3x4c (fixed in Vaultwarden 1.37.5): a stored wait time
+     * out of range, however large, is skipped and does not hold up the
+     * other requests in either job.
+     */
+    #[DataProvider('drivers')]
+    #[Parity('job:emergency_request_timeout')]
+    #[Parity('job:emergency_notification_reminder')]
+    public function test_an_out_of_range_wait_time_does_not_stall_the_others(string $driver): void
+    {
+        $this->useDatabase($driver);
+        $grantor = $this->user('grace@example.com', 'Grace');
+        $grantee = $this->user('gus@example.com', 'Gus');
+        $invalid = [];
+        foreach ([2_147_483_647, 91, 0, -1, -2_147_483_648] as $days) {
+            $invalid[] = $this->access($grantor, $grantee, EmergencyAccess::STATUS_RECOVERY_INITIATED, $days, '-3 days');
+        }
+        $due = $this->access($grantor, $grantee, EmergencyAccess::STATUS_RECOVERY_INITIATED, 2, '-3 days');
+        $lastDay = $this->access($grantor, $grantee, EmergencyAccess::STATUS_RECOVERY_INITIATED, 2, '-36 hours');
+
+        $this->runJob('emergency_notification_reminder');
+        $this->runJob('emergency_request_timeout');
+
+        $this->assertNotNull($this->fresh($lastDay)->last_notification_at);
+        $this->assertSame(EmergencyAccess::STATUS_RECOVERY_APPROVED, $this->statusOf($due));
+        foreach ($invalid as $access) {
+            $this->assertSame(EmergencyAccess::STATUS_RECOVERY_INITIATED, $this->statusOf($access));
+            $this->assertNull($this->fresh($access)->last_notification_at);
+        }
+    }
+
     #[DataProvider('drivers')]
     #[Parity('job:emergency_notification_reminder')]
     public function test_emergency_notification_reminder(string $driver): void

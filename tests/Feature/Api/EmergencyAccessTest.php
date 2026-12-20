@@ -68,6 +68,11 @@ class EmergencyAccessTest extends TestCase
         $invite = ['email' => 'Grantee@Example.com', 'type' => 'View', 'waitTimeDays' => 7];
         $this->postJson('/api/emergency-access/invite', [...$invite, 'waitTimeDays' => 0], $this->grantor)
             ->assertStatus(400)->assertJsonPath('message', 'Emergency access wait time is out-of-bounds!');
+        // GHSA-9pjj-f9g5-3x4c: no wait time out of range gets stored.
+        foreach ([2_147_483_647, -2_147_483_648, -1] as $days) {
+            $this->postJson('/api/emergency-access/invite', [...$invite, 'waitTimeDays' => $days], $this->grantor)
+                ->assertStatus(400)->assertJsonPath('message', 'Emergency access wait time is out-of-bounds!');
+        }
         $this->postJson('/api/emergency-access/invite', [...$invite, 'type' => 2], $this->grantor)
             ->assertStatus(400)->assertJsonPath('message', 'Invalid emergency access type.');
         $this->postJson('/api/emergency-access/invite', [...$invite, 'type' => 1.5], $this->grantor)->assertStatus(422);
