@@ -533,12 +533,19 @@ final readonly class AdminController
         $member = Membership::findByUserAndOrg($userUuid, $orgUuid) ?? throw ApiError::message("The specified user isn't member of the organization");
         $newType = Membership::typeFromString((string) $userType) ?? throw ApiError::message('Invalid type');
 
-        // Removing an owner needs another confirmed one.
+        // Removing a confirmed owner needs another confirmed one.
         if ($member->atype === Membership::TYPE_OWNER && $newType !== Membership::TYPE_OWNER
+            && $member->status === Membership::STATUS_CONFIRMED
             && Membership::countConfirmedByOrgAndType($orgUuid, Membership::TYPE_OWNER) <= 1) {
             throw ApiError::message("Can't change the type of the last owner");
         }
 
+        // Membership::change_type of Vaultwarden 1.38.0: the access to all
+        // collections follows the new role. The dialog only has the role, so
+        // a Manager keeps it, and only a Manager.
+        $managesAllCollections = $member->atype === Membership::TYPE_MANAGER && $member->access_all;
+        $member->access_all = Membership::typeAtLeast($newType, Membership::TYPE_ADMIN)
+            || ($newType === Membership::TYPE_MANAGER && $managesAllCollections);
         $member->atype = $newType;
         OrgPolicy::checkUserAllowed($member, 'modify');
 

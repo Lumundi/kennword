@@ -337,6 +337,51 @@ class AdminTest extends TestCase
     }
 
     /**
+     * Membership::change_type of Vaultwarden 1.38.0: a role changed in the
+     * admin panel takes the access to all collections with it.
+     */
+    #[Parity('route:POST /admin/users/org_type')]
+    public function test_a_role_change_takes_the_access_to_all_collections_with_it(): void
+    {
+        $this->useDatabase('sqlite');
+        $this->login();
+        $owner = $this->user('owner@example.com');
+        $member = $this->user('member@example.com');
+        $org = Organization::new('2.org', 'billing@example.com', null, null);
+        $org->save();
+        foreach ([[$owner, Membership::TYPE_OWNER], [$member, Membership::TYPE_ADMIN]] as [$user, $type]) {
+            $membership = Membership::new($user->uuid, $org->uuid, null);
+            $membership->atype = $type;
+            $membership->access_all = true;
+            $membership->status = Membership::STATUS_CONFIRMED;
+            $membership->save();
+        }
+        $change = function (string $type) use ($member, $org): Membership {
+            $this->postJson('/admin/users/org_type', ['user_type' => $type, 'user_uuid' => $member->uuid, 'org_uuid' => $org->uuid])->assertStatus(200);
+
+            return Membership::findByUserAndOrg($member->uuid, $org->uuid) ?? $this->fail('The membership is gone.');
+        };
+
+        $this->assertFalse($change('User')->hasFullAccess());
+        $this->assertTrue($change('Admin')->access_all);
+        $this->assertFalse($change('Manager')->access_all, 'An Admin made Manager does not manage every collection.');
+
+        $manager = Membership::findByUserAndOrg($member->uuid, $org->uuid) ?? $this->fail('The membership is gone.');
+        $manager->access_all = true;
+        $manager->save();
+        $this->assertTrue($change('Manager')->access_all, 'A Manager keeps managing every collection.');
+        $invited = $change('User');
+        $this->assertFalse($invited->access_all);
+
+        // An invited owner is not the last confirmed one.
+        $invited->atype = Membership::TYPE_OWNER;
+        $invited->status = Membership::STATUS_INVITED;
+        $invited->save();
+        Membership::findByUserAndOrg($owner->uuid, $org->uuid)?->delete();
+        $this->assertSame(Membership::TYPE_USER, $change('User')->atype);
+    }
+
+    /**
      * The agreed deviation: Kennword, the release it mirrors and PHP's runtime.
      */
     #[Parity('route:GET /admin/diagnostics')]
