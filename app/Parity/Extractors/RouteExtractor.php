@@ -107,8 +107,16 @@ final class RouteExtractor
         }
         $exports = $this->flattenUseTree(RustSource::block($api, $start + strlen('pub use crate::api::')));
 
+        // Routes only built with the unsafe_test_mode feature (the test seeder)
+        // are not part of a release build.
+        preg_match_all('/#\[cfg\(feature\s*=\s*"unsafe_test_mode"\)\]\s*pub use \w+::routes as (\w+);/', $api, $testOnly);
+        $testOnly = $testOnly[1];
+
         $mounts = [];
         foreach ($matches as [, $base, $alias]) {
+            if (in_array($alias, $testOnly, true)) {
+                continue;
+            }
             $path = $exports[$alias] ?? throw new RuntimeException("Unknown route export api::{$alias}.");
             $function = (string) array_pop($path);
             $mounts[] = ['base' => $base, 'module' => ['api', ...$path], 'function' => $function];
