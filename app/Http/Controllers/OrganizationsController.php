@@ -965,6 +965,9 @@ final readonly class OrganizationsController
         $resetMasterPassword = $body->defaultBool('resetMasterPassword');
         $resetTwoFactor = $body->defaultBool('resetTwoFactor');
         $orgId = $this->orgId($request, $orgId, $headers);
+        if (! $resetMasterPassword && ! $resetTwoFactor) {
+            throw ApiError::message('At least one recovery action must be requested.');
+        }
 
         $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Required organization not found');
         $member = Membership::findByUuidAndOrg($memberId, $org->uuid) ?? throw ApiError::message("User to reset isn't member of required organization");
@@ -1443,6 +1446,10 @@ final readonly class OrganizationsController
             $org = $member === null ? null : Organization::findByUuid($member->org_uuid);
         } else {
             $org = Organization::findByUuid($identifier);
+            // As in Vaultwarden 1.38.0: only for the organizations of the user.
+            if ($org !== null && Membership::findByUserAndOrg($headers->user->uuid, $org->uuid) === null) {
+                throw ApiError::message('Resource not found.', 404);
+            }
         }
 
         return Json::response(Json::sorted($org === null
@@ -1716,6 +1723,11 @@ final readonly class OrganizationsController
         $this->checkResetPasswordApplicable($orgId);
 
         $target = Membership::findByUuidAndOrg($memberId, $orgId) ?? throw ApiError::message('Reset target user not found');
+        // As in Vaultwarden 1.38.0: the first SSO login may enroll a user in an
+        // organization that only invited them.
+        if (! $target->hasAcceptedInvitation()) {
+            throw ApiError::message('Organization user must accept the invitation for password reset functionality');
+        }
         $allowed = match ($headers->membership->atype) {
             Membership::TYPE_OWNER => true,
             Membership::TYPE_ADMIN => $target->typeBelow(Membership::TYPE_OWNER),

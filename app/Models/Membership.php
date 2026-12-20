@@ -162,6 +162,15 @@ final class Membership extends Model
         return $this->status <= self::STATUS_REVOKED ? $this->status + self::ACTIVATE_REVOKE_DIFF : $this->status;
     }
 
+    /**
+     * Membership::has_accepted_invitation of Vaultwarden 1.38.0: accepted or
+     * confirmed, also while revoked.
+     */
+    public function hasAcceptedInvitation(): bool
+    {
+        return in_array($this->unrevokedStatus(), [self::STATUS_ACCEPTED, self::STATUS_CONFIRMED], true);
+    }
+
     public function restore(): bool
     {
         if ($this->status < self::STATUS_INVITED) {

@@ -253,6 +253,10 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     Vaultwarden 1.38.0: Owners and Admins get it, a Manager keeps it only if they were a Manager with
     it before, Users never have it. An owner who is not confirmed can be changed even when no other
     confirmed owner exists. Vaultwarden 1.37.5 only changes the role.
+  - Account recovery needs a member who accepted the invitation (`Organization user must accept the
+    invitation for password reset functionality`), a recovery asks for at least one action, and
+    `auto-enroll-status` answers only for the user's own organizations (404 otherwise), as in
+    Vaultwarden 1.38.0.
   - An address with a NUL byte matches no account, on every database, and an SSO login whose identity
     or address from the provider holds one is refused (`The identity or the email from the provider
     contains a NUL byte`). Vaultwarden finds no account for such an address on PostgreSQL, which

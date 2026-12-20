@@ -120,6 +120,48 @@ class AccountRecoveryTest extends TestCase
         $this->get("/api/organizations/{$org}/users/{$memberId}/reset-password-details", $this->member)->assertStatus(200);
     }
 
+    /**
+     * As in Vaultwarden 1.38.0: an enrollment counts once the invitation is
+     * accepted, and the organization's status is for its members only.
+     */
+    public function test_only_members_who_accepted_can_be_recovered(): void
+    {
+        $org = $this->createOrganization();
+        $memberId = $this->addMember($org, Membership::STATUS_INVITED);
+        $this->putJson("/api/organizations/{$org}/policies/8", ['policy' => ['enabled' => true, 'data' => ['autoEnrollEnabled' => true]]], $this->owner)->assertStatus(200);
+
+        $this->get('/api/organizations/'.Random::uuid().'/auto-enroll-status', $this->member)->assertStatus(200)->assertJsonPath('resetPasswordEnabled', false);
+        $this->get("/api/organizations/{$org}/auto-enroll-status", $this->member)->assertStatus(200)->assertJsonPath('resetPasswordEnabled', true);
+        $this->putJson("/api/organizations/{$org}/users/{$this->memberUser->uuid}/reset-password-enrollment", ['resetPasswordKey' => '4.reset', 'masterPasswordHash' => 'hash'], $this->member)->assertStatus(200);
+
+        $details = "/api/organizations/{$org}/users/{$memberId}/reset-password-details";
+        $this->get($details, $this->owner)->assertStatus(400)
+            ->assertJsonPath('message', 'Organization user must accept the invitation for password reset functionality');
+        $this->putJson("/api/organizations/{$org}/users/{$memberId}/recover-account", ['resetMasterPassword' => true, 'newMasterPasswordHash' => 'new', 'key' => '2.key'], $this->owner)
+            ->assertStatus(400)->assertJsonPath('message', 'Organization user must accept the invitation for password reset functionality');
+
+        $member = Membership::findByUuid($memberId) ?? $this->fail('The membership is gone.');
+        $member->status = Membership::STATUS_ACCEPTED;
+        $member->save();
+        $this->get($details, $this->owner)->assertStatus(200)->assertJsonPath('resetPasswordKey', '4.reset');
+        $member->revoke();
+        $member->save();
+        $this->get($details, $this->owner)->assertStatus(200);
+
+        // Another user's organization answers like an unknown one would not.
+        [, $stranger] = $this->login('stranger@example.com');
+        $this->get("/api/organizations/{$org}/auto-enroll-status", $stranger)->assertStatus(404)->assertJsonPath('message', 'Resource not found.');
+    }
+
+    public function test_a_recovery_needs_an_action(): void
+    {
+        $org = $this->createOrganization();
+        $memberId = $this->addMember($org);
+        $this->putJson("/api/organizations/{$org}/users/{$memberId}/recover-account", ['resetMasterPassword' => false, 'resetTwoFactor' => false], $this->owner)
+            ->assertStatus(400)->assertJsonPath('message', 'At least one recovery action must be requested.');
+        $this->assertSame([], $this->mails->sent);
+    }
+
     private function createOrganization(): string
     {
         $id = $this->postJson('/api/organizations', ['billingEmail' => 'billing@example.com', 'collectionName' => '2.first',
@@ -132,10 +174,10 @@ class AccountRecoveryTest extends TestCase
     /**
      * With mail, invitations are mailed; the member is added directly.
      */
-    private function addMember(string $orgId): string
+    private function addMember(string $orgId, int $status = Membership::STATUS_CONFIRMED): string
     {
         $member = Membership::new($this->memberUser->uuid, $orgId, null);
-        $member->status = Membership::STATUS_CONFIRMED;
+        $member->status = $status;
         $member->akey = '4.member-key';
         $member->save();
 
