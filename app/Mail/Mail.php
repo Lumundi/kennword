@@ -9,6 +9,7 @@ use App\Http\ApiError;
 use App\Models\Device;
 use App\Models\DeviceType;
 use App\Models\User;
+use App\Support\EmailAddress;
 use App\Support\FormUrlencoded;
 use App\Support\LocalTimeZone;
 use App\Support\Random;
@@ -431,6 +432,11 @@ final class Mail
         $at = strrpos($from, '@');
         if ($at === false) {
             throw ApiError::message('Invalid SMTP_FROM address');
+        }
+
+        // Before Symfony parses it: that takes long for a long address, and some come from anyone.
+        if (strlen($address) > EmailAddress::MAX_LENGTH) {
+            throw ApiError::message('Invalid email address: too long');
         }
 
         $textPart = new TextPart($text, 'utf-8', 'plain');

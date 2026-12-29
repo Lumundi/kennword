@@ -10,6 +10,15 @@ use App\Config\Url;
  */
 final class EmailAddress
 {
+    private const int LOCAL_MAX_LENGTH = 64;
+
+    private const int DOMAIN_MAX_LENGTH = 254;
+
+    /**
+     * The longest address the crate accepts, in bytes.
+     */
+    public const int MAX_LENGTH = self::LOCAL_MAX_LENGTH + 1 + self::DOMAIN_MAX_LENGTH;
+
     private const string ATOM = "[A-Za-z0-9!#$%&'*+\\/=?^_`{|}~-]+";
 
     /**
@@ -28,10 +37,10 @@ final class EmailAddress
         $dotAtom = '/^'.self::ATOM.'(?:\.'.self::ATOM.')*$/D';
         // Quoted: no control characters but the tab, and only a visible character after a backslash.
         $quoted = '/^"(?:[^"\\\\\x00-\x08\x0A-\x1F\x7F]|\\\\[\x21-\x7E])*"$/D';
-        if ($local === '' || strlen($local) > 64 || (! preg_match($dotAtom, $local) && ! preg_match($quoted, $local))) {
+        if ($local === '' || strlen($local) > self::LOCAL_MAX_LENGTH || (! preg_match($dotAtom, $local) && ! preg_match($quoted, $local))) {
             return false;
         }
-        if ($domain === '' || strlen($domain) > 254 || ! preg_match($dotAtom, $domain)) {
+        if ($domain === '' || strlen($domain) > self::DOMAIN_MAX_LENGTH || ! preg_match($dotAtom, $domain)) {
             return false;
         }
 

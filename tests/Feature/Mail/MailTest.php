@@ -47,6 +47,23 @@ class MailTest extends TestCase
         $this->app->instance(Transport::class, $this->mails);
     }
 
+    /**
+     * The library that parses addresses must not see one of any length.
+     */
+    public function test_a_long_address_is_refused_before_it_is_parsed(): void
+    {
+        $this->changeVaultwardenEnvironment(['SIGNUPS_VERIFY' => 'true']);
+        $domain = str_repeat('a.', 125).'test';
+
+        $this->postJson('/identity/accounts/register/send-verification-email', ['email' => str_repeat('a', 64).'@'.$domain.'x'])
+            ->assertStatus(400)->assertJsonPath('message', 'Invalid email address: too long');
+        $this->postJson('/identity/accounts/register/send-verification-email', ['email' => 'a@'.str_repeat("\u{0301}", 30_000).'.com'])
+            ->assertStatus(400)->assertJsonPath('message', 'Invalid email address: too long');
+        $this->postJson('/identity/accounts/register/send-verification-email', ['email' => 'kim@example.com'])->assertStatus(204);
+
+        $this->assertStringContainsString('finish-signup', $this->mails->last('kim@example.com')['text']);
+    }
+
     public function test_every_mail_renders(): void
     {
         $user = User::new('kim@example.com');
