@@ -11,8 +11,10 @@
         "@playwright/test": "1.64.1"
     },
     "overrides": {
+        "koa": "3.3.1",
         "multer": "2.5.0",
-        "node-forge": "1.4.3",
+        "node-forge": "1.6.0",
+        "papaparse": "5.7.2",
         "tmp": "0.2.7"
     }
 }
