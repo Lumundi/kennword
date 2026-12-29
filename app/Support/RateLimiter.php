@@ -51,7 +51,8 @@ final readonly class RateLimiter
         [$secondsSetting, $burstSetting, $message] = self::LIMITS[$limit];
         $interval = (is_int($secondsSetting) ? $secondsSetting : $this->config->int($secondsSetting)) * 1_000_000;
         $burst = is_int($burstSetting) ? $burstSetting : $this->config->int($burstSetting);
-        $key = "vaultwarden:ratelimit:{$limit}:{$ip}";
+        $client = self::clientOf($ip);
+        $key = "vaultwarden:ratelimit:{$limit}:{$client}";
 
         $store = $this->cache->getStore();
         if (! $store instanceof LockProvider) {
@@ -78,6 +79,18 @@ final readonly class RateLimiter
         if ($allowed !== true) {
             throw ApiError::message($message, 429);
         }
+    }
+
+    /**
+     * limit_key: a single IPv6 client usually controls a whole /64, so all of
+     * its addresses count as one. IPv4-mapped addresses count as IPv4.
+     */
+    private static function clientOf(string $ip): string
+    {
+        $ip = IpNetwork::toCanonical($ip);
+        $binary = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false ? false : inet_pton($ip);
+
+        return $binary === false ? $ip : (string) inet_ntop(substr($binary, 0, 8).str_repeat("\0", 8));
     }
 
     /**
