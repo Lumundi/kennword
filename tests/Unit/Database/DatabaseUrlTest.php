@@ -46,6 +46,7 @@ class DatabaseUrlTest extends TestCase
             'busy_timeout' => 5000,
             'synchronous' => 'normal',
             'journal_mode' => 'wal',
+            'transaction_mode' => 'IMMEDIATE',
         ], DatabaseUrl::connection($this->config()));
 
         $custom = DatabaseUrl::connection($this->config(['DATABASE_URL' => 'sqlite:///var/lib/vw.db', 'DATABASE_CONN_INIT' => 'PRAGMA cache_size = 100;', 'ENABLE_DB_WAL' => 'false']));

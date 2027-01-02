@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Database\Transaction;
 use App\Http\ApiError;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
 use Illuminate\Database\QueryException;
@@ -32,6 +33,7 @@ abstract class Model extends EloquentModel
      */
     protected function upsertRow(array $uniqueBy, string $errorMessage, int $tries = 1): void
     {
+        $tries = Transaction::maxTries($tries);
         for ($attempt = 1; ; $attempt++) {
             try {
                 static::query()->upsert([$this->rowForSaving()], $uniqueBy, array_values(array_diff(array_keys($this->getAttributes()), $this->insertOnlyColumns())));
@@ -50,7 +52,7 @@ abstract class Model extends EloquentModel
     }
 
     /**
-     * util::retry with ten attempts, 500 ms apart.
+     * util::retry with ten attempts, 500 ms apart; only one in a transaction.
      *
      * @template T
      *
@@ -61,11 +63,12 @@ abstract class Model extends EloquentModel
      */
     protected static function retry(callable $query, string $errorMessage): mixed
     {
+        $tries = Transaction::maxTries(10);
         for ($attempt = 1; ; $attempt++) {
             try {
                 return $query();
             } catch (QueryException) {
-                if ($attempt >= 10) {
+                if ($attempt >= $tries) {
                     throw ApiError::message($errorMessage);
                 }
                 usleep(500_000);

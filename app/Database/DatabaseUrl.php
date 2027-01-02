@@ -123,6 +123,9 @@ final class DatabaseUrl
                 'synchronous' => $customInit ? null : 'normal',
                 // Vaultwarden switches to WAL when it migrates; the mode is stored in the file.
                 'journal_mode' => $config->bool('enable_db_wal') ? 'wal' : null,
+                // Vaultwarden 7ae434d6, after the pin: a transaction that reads before it writes takes the write lock
+                // first. Otherwise it fails with "database is locked", without waiting, when another one wrote meanwhile.
+                'transaction_mode' => 'IMMEDIATE',
             ],
             'mysql' => [
                 ...self::server($url),

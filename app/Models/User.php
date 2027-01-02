@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Auth\LoginClaims;
 use App\Auth\StampException;
 use App\Config\Config;
+use App\Database\Transaction;
 use App\Http\ApiError;
 use App\Http\Json;
 use App\Models\Casts\Binary;
@@ -423,9 +424,6 @@ final class User extends Model
     }
 
     /**
-     * update_uuid_revision: failures are only logged.
-     */
-    /**
      * User::delete: with everything of the user. The last owner of an
      * organization cannot go.
      *
@@ -473,12 +471,36 @@ final class User extends Model
         }
     }
 
+    /**
+     * update_uuid_revision: failures are only logged.
+     */
     public static function updateUuidRevision(string $uuid): void
     {
         try {
             self::updateRevisionOf($uuid, Dates::now());
         } catch (ApiError $error) {
             logger()->warning("Failed to update revision for {$uuid}: {$error->getMessage()}");
+        }
+    }
+
+    /**
+     * try_update_uuid_revisions: several users at once.
+     *
+     * @param  list<string>  $uuids
+     */
+    public static function updateUuidRevisions(array $uuids): void
+    {
+        if ($uuids === [] || Transaction::deferRevisions($uuids)) {
+            return;
+        }
+        $now = NaiveDateTime::format(Dates::now());
+        try {
+            // Databases limit the values of a statement.
+            foreach (array_chunk($uuids, 500) as $chunk) {
+                self::retry(static fn () => self::query()->whereIn('uuid', $chunk)->update(['updated_at' => $now]), 'Error updating user revisions');
+            }
+        } catch (ApiError $error) {
+            logger()->warning("Failed to update user revisions: {$error->getMessage()}");
         }
     }
 
@@ -554,6 +576,9 @@ final class User extends Model
      */
     private static function updateRevisionOf(string $uuid, DateTimeImmutable $date): void
     {
+        if (Transaction::deferRevisions([$uuid])) {
+            return;
+        }
         self::retry(
             static fn () => self::query()->where('uuid', $uuid)->update(['updated_at' => NaiveDateTime::format($date)]),
             'Error updating user revision',
