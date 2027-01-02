@@ -90,8 +90,13 @@ class AccountTest extends TestCase
     public function test_keys(): void
     {
         $this->get('/api/accounts/keys', $this->auth)->assertStatus(404)->assertJsonPath('message', 'User has no key pair');
+        $this->postJson('/api/accounts/keys', ['encryptedPrivateKey' => 'private'], $this->auth)
+            ->assertStatus(400)->assertJsonPath('message', 'The PublicKey field is required.');
         $this->postJson('/api/accounts/keys', ['encryptedPrivateKey' => 'private', 'publicKey' => 'public'], $this->auth)
-            ->assertStatus(200)->assertContent('{"object":"keys","privateKey":"private","publicKey":"public"}');
+            ->assertStatus(200)->assertExactJson(['object' => 'keys', 'key' => 'user-key', 'privateKey' => 'private', 'publicKey' => 'public', 'accountKeys' => [
+                'object' => 'privateKeys', 'securityState' => null, 'signatureKeyPair' => null, 'publicKeyEncryptionKeyPair' => [
+                    'object' => 'publicKeyEncryptionKeyPair', 'publicKey' => 'public', 'signedPublicKey' => null, 'wrappedPrivateKey' => 'private'],
+            ]]);
         $this->postJson('/api/accounts/keys', ['encryptedPrivateKey' => 'x', 'publicKey' => 'y'], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'User has existing keypair');
         $this->get('/api/accounts/keys', $this->auth)->assertStatus(200)->assertJsonPath('key', 'user-key')

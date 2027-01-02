@@ -30,6 +30,10 @@ class AccountManagementTest extends TestCase
 
     private const string NEW_DEVICE = '0d8f2c1e-3b4a-4c5d-9e6f-7a8b9c0d1e2f';
 
+    private const string KEY_ID = '0123456789abcdef0123456789abcdef';
+
+    private const string ROTATED_KEY_ID = 'fedcba9876543210fedcba9876543210';
+
     private User $user;
 
     /**
@@ -120,33 +124,40 @@ class AccountManagementTest extends TestCase
         $this->assertIsString($folder);
 
         $rotation = [
-            'accountUnlockData' => ['emergencyAccessUnlockData' => [], 'organizationAccountRecoveryUnlockData' => [],
+            'accountUnlockData' => ['emergencyAccessUnlockData' => [], 'organizationAccountRecoveryUnlockData' => [], 'passkeyUnlockData' => [], 'deviceKeyUnlockData' => [],
                 'masterPasswordUnlockData' => ['kdfType' => 0, 'kdfIterations' => 600000, 'kdfParallelism' => null, 'kdfMemory' => null,
-                    'email' => 'judy@example.com', 'masterKeyAuthenticationHash' => 'rotated-hash', 'masterKeyEncryptedUserKey' => '2.rotated-key']],
+                    'email' => 'judy@example.com', 'masterKeyAuthenticationHash' => 'rotated-hash', 'masterKeyEncryptedUserKey' => '2.rotated-key', 'containedKeyId' => self::ROTATED_KEY_ID]],
+            'newUserKeyId' => self::ROTATED_KEY_ID,
             'accountKeys' => ['userKeyEncryptedAccountPrivateKey' => '2.private', 'accountPublicKey' => 'public-key'],
             'accountData' => ['ciphers' => [], 'folders' => [['id' => $folder, 'name' => '2.rotated']], 'sends' => []],
             'oldMasterKeyAuthenticationHash' => 'client-hash',
         ];
-        $this->postJson('/api/accounts/key-management/user-key-id', ['userKeyId' => 'old-key-id'], $this->session)->assertStatus(200);
+        $this->postJson('/api/accounts/key-management/user-key-id', ['userKeyId' => 'not-a-key-id'], $this->session)->assertStatus(422);
+        $this->postJson('/api/accounts/key-management/user-key-id', ['userKeyId' => self::KEY_ID], $this->session)->assertStatus(200);
+        $this->postJson('/api/accounts/key-management/user-key-id', ['userKeyId' => self::ROTATED_KEY_ID], $this->session)
+            ->assertStatus(400)->assertJsonPath('message', 'User key id is already set.');
         $this->postJson('/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'accountData' => ['ciphers' => [], 'folders' => [], 'sends' => []]],
             $this->session)->assertStatus(400)->assertJsonPath('message', 'All existing folders must be included in the rotation');
-        // Like Bitwarden's, a rotation that names the id of the new user key keeps it (Vaultwarden 1.37.5 keeps the old one).
-        $this->postJson('/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'newUserKeyId' => 'rotated-key-id'], $this->session)->assertStatus(200);
+        $this->postJson('/api/accounts/key-management/rotate-user-account-keys', $rotation, $this->session)->assertStatus(200);
         $this->assertSame('2.rotated', Folder::query()->where('uuid', $folder)->value('name'));
         $user = User::findByUuid($this->user->uuid);
-        $this->assertSame(['2.rotated-key', '2.private', 'rotated-key-id'], [$user?->akey, $user?->private_key, $user?->key_id]);
+        $this->assertSame(['2.rotated-key', '2.private', self::ROTATED_KEY_ID], [$user?->akey, $user?->private_key, $user?->key_id]);
         $this->assertTrue($user?->checkValidPassword('rotated-hash'));
 
-        // Without it, the old id goes all the same: the clients record the new one, and their items, encrypted by it, are taken.
+        // Without an id of the new key, the old one goes all the same: the clients record the new one, and their items, encrypted by it, are taken.
         $this->signUp($driver, fresh: false);
+        $rotation['accountUnlockData']['masterPasswordUnlockData']['containedKeyId'] = null;
+        $this->postJson('/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'oldMasterKeyAuthenticationHash' => 'rotated-hash'], $this->session)
+            ->assertStatus(400)->assertJsonPath('message', 'Invalid user key sent in master-password unlock data.');
+        $rotation['newUserKeyId'] = null;
         $this->postJson('/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'oldMasterKeyAuthenticationHash' => 'rotated-hash'], $this->session)
             ->assertStatus(200);
         $this->assertNull(User::findByUuid($this->user->uuid)?->key_id);
         $this->signUp($driver, fresh: false);
-        $this->get('/api/sync', $this->session)->assertJsonPath('userDecryption.userKeyId', null);
-        $this->postJson('/api/accounts/key-management/user-key-id', ['userKeyId' => 'new-key-id'], $this->session)->assertStatus(200);
+        $this->get('/api/sync', $this->session)->assertJsonMissingPath('userDecryption.userKeyId');
+        $this->postJson('/api/accounts/key-management/user-key-id', ['userKeyId' => self::KEY_ID], $this->session)->assertStatus(200);
         $this->postJson('/api/ciphers', ['type' => 2, 'name' => '2.note', 'secureNote' => ['type' => 0], 'encryptedFor' => $this->user->uuid,
-            'encryptedByKeyId' => 'new-key-id'], $this->session)->assertStatus(200);
+            'encryptedByKeyId' => self::KEY_ID], $this->session)->assertStatus(200);
 
         // Without mail the code is not checked and the address is not verified.
         $this->postJson('/api/accounts/email-token', ['masterPasswordHash' => 'rotated-hash', 'newEmail' => 'new@example.com'], $this->session)->assertStatus(200);

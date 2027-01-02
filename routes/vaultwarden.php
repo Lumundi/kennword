@@ -69,13 +69,17 @@ Route::prefix('/api')->group(function (): void {
     Route::post('/accounts/profile', [AccountsController::class, 'postProfile'])->name('core::accounts::post_profile');
     Route::put('/accounts/avatar', [AccountsController::class, 'putAvatar'])->name('core::accounts::put_avatar');
     Route::get('/users/{userId}/public-key', [AccountsController::class, 'getPublicKeys'])->name('core::accounts::get_public_keys');
+    Route::get('/users/{userId}/keys', [AccountsController::class, 'getAccountPublicKeys'])->name('core::accounts::get_account_public_keys');
     Route::get('/accounts/keys', [AccountsController::class, 'getKeys'])->name('core::accounts::get_keys');
     Route::post('/accounts/keys', [AccountsController::class, 'postKeys'])->name('core::accounts::post_keys');
     Route::get('/accounts/revision-date', [AccountsController::class, 'revisionDate'])->name('core::accounts::revision_date');
     Route::post('/accounts/set-password', [AccountsController::class, 'postSetPassword'])->name('core::accounts::post_set_password');
+    Route::post('/sso-jit-provision-finish/password', [AccountsController::class, 'postSsoJitProvisionFinishPassword'])->name('core::accounts::post_sso_jit_provision_finish_password');
     Route::post('/accounts/password', [AccountsController::class, 'postPassword'])->name('core::accounts::post_password');
     Route::post('/accounts/kdf', [AccountsController::class, 'postKdf'])->name('core::accounts::post_kdf');
     Route::post('/accounts/key-management/rotate-user-account-keys', [AccountsController::class, 'postRotatekey'])->name('core::accounts::post_rotatekey');
+    Route::get('/accounts/key-management/key-rotation-data', [AccountsController::class, 'getKeyRotationData'])->name('core::accounts::get_key_rotation_data');
+    Route::post('/accounts/key-management/rotate-user-keys', [AccountsController::class, 'postRotateUserKeys'])->name('core::accounts::post_rotate_user_keys');
     Route::post('/accounts/key-management/user-key-id', [AccountsController::class, 'postUserKey'])->name('core::accounts::post_user_key');
     Route::post('/accounts/security-stamp', [AccountsController::class, 'postSstamp'])->name('core::accounts::post_sstamp');
     Route::post('/accounts/email-token', [AccountsController::class, 'postEmailToken'])->name('core::accounts::post_email_token');
@@ -152,6 +156,7 @@ Route::prefix('/api')->group(function (): void {
     Route::put('/ciphers/{cipherId}/collections-admin', [CiphersController::class, 'putCollectionsAdmin'])->name('core::ciphers::put_collections_admin');
     Route::post('/ciphers/{cipherId}/collections-admin', [CiphersController::class, 'putCollectionsAdmin'])->name('core::ciphers::post_collections_admin');
     Route::get('/ciphers/{cipherId}/attachment/{attachmentId}', [CiphersController::class, 'getAttachment'])->name('core::ciphers::get_attachment');
+    Route::get('/ciphers/{cipherId}/attachment/{attachmentId}/admin', [CiphersController::class, 'getAttachmentAdmin'])->name('core::ciphers::get_attachment_admin');
     // Before the data upload, whose attachment id would take "v2" too.
     Route::post('/ciphers/{cipherId}/attachment/v2', [CiphersController::class, 'postAttachmentV2'])->name('core::ciphers::post_attachment_v2');
     Route::post('/ciphers/{cipherId}/attachment/{attachmentId}', [CiphersController::class, 'postAttachmentV2Data'])->name('core::ciphers::post_attachment_v2_data');
@@ -191,6 +196,7 @@ Route::prefix('/api')->group(function (): void {
     Route::post('/emergency-access/{emerId}/takeover', [EmergencyAccessController::class, 'takeoverEmergencyAccess'])->name('core::emergency_access::takeover_emergency_access');
     Route::post('/emergency-access/{emerId}/password', [EmergencyAccessController::class, 'passwordEmergencyAccess'])->name('core::emergency_access::password_emergency_access');
     Route::post('/emergency-access/{emerId}/view', [EmergencyAccessController::class, 'viewEmergencyAccess'])->name('core::emergency_access::view_emergency_access');
+    Route::get('/emergency-access/{emerId}/{cipherId}/attachment/{attachmentId}', [EmergencyAccessController::class, 'getEmergencyAccessAttachment'])->name('core::emergency_access::get_emergency_access_attachment');
     Route::get('/emergency-access/{emerId}/policies', [EmergencyAccessController::class, 'policiesEmergencyAccess'])->name('core::emergency_access::policies_emergency_access');
 
     // core::webauthn_login
@@ -225,6 +231,10 @@ Route::prefix('/api')->group(function (): void {
     Route::post('/organizations/{orgId}/keys', [OrganizationsController::class, 'postOrgKeys'])->name('core::organizations::post_org_keys');
     Route::get('/organizations/{orgId}/keys', [OrganizationsController::class, 'getOrganizationPublicKey'])->name('core::organizations::get_organization_keys');
     Route::get('/organizations/{orgId}/public-key', [OrganizationsController::class, 'getOrganizationPublicKey'])->name('core::organizations::get_organization_public_key');
+    Route::get('/organizations/{orgId}/private-key', [OrganizationsController::class, 'getOrganizationPrivateKey'])->name('core::organizations::get_organization_private_key');
+    Route::post('/organizations/{orgId}/keys/organization-key-id', [OrganizationsController::class, 'postOrganizationKeyId'])->name('core::organizations::post_organization_key_id');
+    Route::get('/organizations/{orgId}/users/keys/pending-v2-upgrades', [OrganizationsController::class, 'getPendingV2Upgrades'])->name('core::organizations::get_pending_v2_upgrades');
+    Route::post('/organizations/{orgId}/users/keys/v2-upgrades', [OrganizationsController::class, 'postV2Upgrades'])->name('core::organizations::post_v2_upgrades');
 
     Route::get('/organizations/{orgId}/collections', [OrganizationsController::class, 'getOrgCollections'])->name('core::organizations::get_org_collections');
     Route::get('/organizations/{orgId}/collections/details', [OrganizationsController::class, 'getOrgCollectionsDetails'])->name('core::organizations::get_org_collections_details');

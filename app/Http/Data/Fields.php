@@ -37,6 +37,14 @@ final readonly class Fields
     }
 
     /**
+     * Whether there is a value other than null under the name in any case.
+     */
+    public function has(string $name): bool
+    {
+        return array_any($this->values, static fn (mixed $value, string $key): bool => $value !== null && strcasecmp($key, $name) === 0);
+    }
+
+    /**
      * @throws HttpStatus
      */
     public function string(string $name, string ...$aliases): string

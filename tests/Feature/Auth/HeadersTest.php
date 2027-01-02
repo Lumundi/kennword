@@ -92,15 +92,38 @@ class HeadersTest extends TestCase
         $this->get('/api/other-route', ['Authorization' => "Bearer {$token}"])->assertStatus(401);
     }
 
-    public function test_an_expired_stamp_exception_is_removed(): void
+    public function test_an_expired_stamp_exception_lets_nobody_in(): void
     {
         $token = $this->token();
-        $this->user->stamp_exception = Json::encode(['routes' => ['post_password'], 'security_stamp' => $this->user->security_stamp, 'expire' => time() - 1]);
+        $exception = static fn (int $expire, string $stamp): string => Json::encode(['routes' => ['post_password'], 'security_stamp' => $stamp, 'expire' => $expire]);
+        $previousStamp = $this->user->security_stamp;
+        $this->user->stamp_exception = $exception(time() - 1, $previousStamp);
         $this->user->security_stamp = 'rotated-stamp';
         $this->user->save();
 
         $this->get('/api/test-guard', ['Authorization' => "Bearer {$token}"])->assertStatus(401);
-        $this->assertNull(User::findByUuid($this->user->uuid)?->stamp_exception);
+        // It stays until the next reset, as saving the user could undo a newer one.
+        $this->assertNotNull(User::findByUuid($this->user->uuid)?->stamp_exception);
+
+        // The single exception that Vaultwarden stored before 1.38.0 still counts while it is valid.
+        $this->user->stamp_exception = $exception(time() + 60, $previousStamp);
+        $this->user->save();
+        $this->get('/api/test-guard', ['Authorization' => "Bearer {$token}"])->assertStatus(200);
+    }
+
+    public function test_after_a_key_rotation_every_route_takes_the_previous_stamp(): void
+    {
+        $token = $this->token();
+        $this->user->resetSecurityStampAfterKeyRotation();
+        $this->user->save();
+
+        Route::get('/api/other-route', fn (Headers $headers) => 'ok')->name('core::accounts::get_profile');
+        $this->get('/api/other-route', ['Authorization' => "Bearer {$token}"])->assertStatus(200);
+
+        // Any other reset ends that.
+        $this->user->resetSecurityStamp();
+        $this->user->save();
+        $this->get('/api/other-route', ['Authorization' => "Bearer {$token}"])->assertStatus(401);
     }
 
     public function test_tokens_of_other_issuers_are_invalid_claims(): void

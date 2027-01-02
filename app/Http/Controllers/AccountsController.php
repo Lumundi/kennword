@@ -3,47 +3,50 @@
 namespace App\Http\Controllers;
 
 use App\Auth\AccountBackoff;
+use App\Auth\AccountKeys;
 use App\Auth\ClientIp;
 use App\Auth\Headers;
 use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
+use App\Auth\KeyRotation;
 use App\Auth\MasterPasswordPolicy;
 use App\Auth\RsaKeys;
 use App\Config\Config;
 use App\Http\ApiError;
 use App\Http\Controllers\TwoFactor\EmailController;
+use App\Http\Data\AccountKeysData;
 use App\Http\Data\AuthenticationData;
 use App\Http\Data\Body;
-use App\Http\Data\CipherData;
-use App\Http\Data\Fields;
 use App\Http\Data\KdfData;
+use App\Http\Data\KeyId;
+use App\Http\Data\KeyRotationData;
+use App\Http\Data\MasterPasswordUnlockData;
+use App\Http\Data\ModelRules;
 use App\Http\Data\NumberOrString;
 use App\Http\Data\PasswordOrOtpData;
 use App\Http\Data\Query;
 use App\Http\Data\RegisterData;
-use App\Http\Data\SendData;
+use App\Http\Data\SetPasswordData;
 use App\Http\Data\UnlockData;
 use App\Http\EmptyResponse;
 use App\Http\HttpStatus;
 use App\Http\Json;
 use App\Mail\Mail;
 use App\Models\AuthRequest;
-use App\Models\Cipher;
 use App\Models\Device;
 use App\Models\EmergencyAccess;
 use App\Models\Event;
-use App\Models\Folder;
 use App\Models\Invitation;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\OrgPolicy;
-use App\Models\Send;
 use App\Models\SsoUser;
 use App\Models\User;
 use App\Notifications\Notify;
 use App\Support\CheckedInt;
 use App\Support\Dates;
 use App\Support\EscapeDebug;
+use App\Support\LogOutReason;
 use App\Support\Push;
 use App\Support\Random;
 use App\Support\RateLimiter;
@@ -70,11 +73,20 @@ final readonly class AccountsController
     private const int KDF_ARGON2ID = 1;
 
     /**
+     * UnlockMethod of a key rotation.
+     */
+    private const int UNLOCK_TDE = 0;
+
+    private const int UNLOCK_MASTER_PASSWORD = 1;
+
+    private const int UNLOCK_KEY_CONNECTOR = 2;
+
+    /**
      * Settings for unknown emails, the default twice for more weight (like upstream).
      */
     private const array UNKNOWN_EMAIL_KDF = [
-        [User::CLIENT_KDF_TYPE_DEFAULT, User::CLIENT_KDF_ITER_DEFAULT, null, null],
-        [User::CLIENT_KDF_TYPE_DEFAULT, User::CLIENT_KDF_ITER_DEFAULT, null, null],
+        [User::CLIENT_KDF_TYPE_DEFAULT, null, null, null],
+        [User::CLIENT_KDF_TYPE_DEFAULT, null, null, null],
         [self::KDF_PBKDF2, 100_000, null, null],
         [self::KDF_PBKDF2, 5_000, null, null],
         [self::KDF_ARGON2ID, 3, 64, 4],
@@ -103,6 +115,7 @@ final readonly class AccountsController
         [$type, $iterations, $memory, $parallelism] = $user !== null
             ? [$user->client_kdf_type, $user->client_kdf_iter, $user->client_kdf_memory, $user->client_kdf_parallelism]
             : self::UNKNOWN_EMAIL_KDF[$this->keys->preloginKdfIndex($email, count(self::UNKNOWN_EMAIL_KDF))];
+        $iterations ??= $this->config->int('client_kdf_iter');
 
         return Json::response(Json::sorted([
             'kdf' => $type,
@@ -186,8 +199,10 @@ final readonly class AccountsController
         // Checked before the invitation is used, so that a failure can be retried.
         $passwordHint = self::cleanPasswordHint($data->masterPasswordHint);
         $this->enforcePasswordHintSetting($passwordHint);
+        $accountKeys = AccountKeys::forRegistration($data->accountKeys, $data->keys);
 
         [$user, $ssoUser] = SsoUser::findByMail($email) ?? [null, null];
+        $isNewUser = $user === null;
         if ($user !== null) {
             // An account that an identity provider is linked to gets its master password after logging in with SSO.
             if ($user->password_hash !== '' || $ssoUser !== null) {
@@ -217,16 +232,17 @@ final readonly class AccountsController
         // No invitation may linger.
         Invitation::take($email);
 
-        self::setKdfData($user, $data->kdf);
-        $user->setPassword($data->hash, $data->key, resetSecurityStamp: true, allowNextRoute: null);
+        $this->setKdfData($user, $data->password->kdf);
+        $user->setPassword($data->password->hash, $data->password->key, resetSecurityStamp: true, allowNextRoute: null);
         $user->password_hint = $passwordHint;
 
         if ($name !== null) {
             $user->name = $name;
         }
-        if ($data->keys !== null) {
-            $user->private_key = $data->keys['encryptedPrivateKey'];
-            $user->public_key = $data->keys['publicKey'];
+        $accountKeys->apply($user);
+        // A V1 account reports its key id through POST .../user-key-id.
+        if ($accountKeys->isV2()) {
+            $user->key_id = $data->password->keyId;
         }
         if ($emailVerified) {
             $user->verified_at = Dates::now();
@@ -254,6 +270,14 @@ final readonly class AccountsController
             }
         }
 
+        // The signature key pair first, as in a rotation, but its foreign key needs the user: a new one is saved
+        // like an invited user before, so that a failure in between leaves a registration that can be retried.
+        if ($isNewUser && $accountKeys->isV2()) {
+            $unregistered = User::new($user->email);
+            $unregistered->uuid = $user->uuid;
+            $unregistered->save();
+        }
+        $accountKeys->saveSignatureKeyPair($user->uuid);
         $user->save();
 
         // Open emergency access invitations are accepted right away.
@@ -343,6 +367,20 @@ final readonly class AccountsController
     }
 
     /**
+     * GET /api/users/{user_id}/keys: the public keys, with V2 encryption also
+     * the signed one and the verifying key.
+     */
+    public function getAccountPublicKeys(Headers $headers, Request $request, string $userId): Response
+    {
+        $user = User::findByUuid(Uuid::parameter($request, $userId)) ?? throw ApiError::message("User doesn't exist", 404);
+        if ($user->public_key === null) {
+            throw ApiError::message('User has no public_key', 404);
+        }
+
+        return Json::response($user->publicKeysJson());
+    }
+
+    /**
      * GET /api/accounts/keys: the SDK reads a 404 as "no key pair yet".
      */
     public function getKeys(Headers $headers): Response
@@ -362,26 +400,44 @@ final readonly class AccountsController
     }
 
     /**
-     * POST /api/accounts/keys: the key pair can only be set once.
+     * POST /api/accounts/keys: the key pair can only be set once; replacing it
+     * is what a key rotation does.
      */
     public function postKeys(Headers $headers, Request $request): Response
     {
         $body = Body::json($request);
-        $encryptedPrivateKey = $body->string('encryptedPrivateKey');
-        $publicKey = $body->string('publicKey');
+        $publicKey = $body->optionalString('publicKey', 'PublicKey');
+        $encryptedPrivateKey = $body->optionalString('encryptedPrivateKey', 'EncryptedPrivateKey');
+        $accountKeysFields = $body->optionalObject('accountKeys');
+        $accountKeysData = $accountKeysFields === null ? null : AccountKeysData::fromFields($accountKeysFields);
+        $userKeyId = KeyId::optional($body, 'userKeyId');
 
         $user = $headers->user;
         if ($user->private_key !== null || $user->public_key !== null) {
             throw ApiError::message('User has existing keypair');
         }
 
-        $user->private_key = $encryptedPrivateKey;
-        $user->public_key = $publicKey;
+        // Required like upstream, even next to `accountKeys`, which supersede them.
+        $publicKey = ModelRules::required($publicKey, 'PublicKey');
+        $encryptedPrivateKey = ModelRules::required($encryptedPrivateKey, 'EncryptedPrivateKey');
+        if ($accountKeysData !== null) {
+            $accountKeys = AccountKeys::requireV2($accountKeysData);
+            // A client that predates key ids reports it later through POST .../user-key-id.
+            $user->key_id = $userKeyId ?? $user->key_id;
+        } else {
+            $accountKeys = new AccountKeys($encryptedPrivateKey, $publicKey);
+        }
+
+        $accountKeys->apply($user);
+        // The signature key pair first: if saving the user then fails, the account stays without keys.
+        $accountKeys->saveSignatureKeyPair($user->uuid);
         $user->save();
 
         return Json::response(Json::sorted([
+            'key' => $user->akey === '' ? null : $user->akey,
             'privateKey' => $user->private_key,
             'publicKey' => $user->public_key,
+            'accountKeys' => $user->accountKeysJson(),
             'object' => 'keys',
         ]));
     }
@@ -399,10 +455,11 @@ final readonly class AccountsController
      *
      * @throws ApiError
      */
-    public static function setKdfData(User $user, KdfData $data): void
+    private function setKdfData(User $user, KdfData $data): void
     {
-        if ($data->kdf === self::KDF_PBKDF2 && $data->kdfIterations < 100_000) {
-            throw ApiError::message('PBKDF2 KDF iterations must be at least 100000.');
+        $minimum = $this->config->int('client_kdf_iter');
+        if ($data->kdf === self::KDF_PBKDF2 && $data->kdfIterations < $minimum) {
+            throw ApiError::message("PBKDF2 KDF iterations must be at least {$minimum}.");
         }
 
         if ($data->kdf === self::KDF_ARGON2ID) {
@@ -430,28 +487,6 @@ final readonly class AccountsController
 
         $user->client_kdf_iter = $data->kdfIterations;
         $user->client_kdf_type = $data->kdf;
-    }
-
-    /**
-     * Raise the server-side hash iterations to PASSWORD_ITERATIONS at login.
-     *
-     * @throws ApiError
-     */
-    public function kdfUpgrade(User $user, string $passwordHash): void
-    {
-        $iterations = $this->config->int('password_iterations');
-        if ($user->password_iterations >= $iterations) {
-            return;
-        }
-
-        $user->password_iterations = $iterations;
-        $user->setPassword($passwordHash, null, resetSecurityStamp: false, allowNextRoute: null);
-
-        try {
-            $user->save();
-        } catch (ApiError $error) {
-            logger()->error("Error updating user: {$error->getMessage()}");
-        }
     }
 
     /**
@@ -497,45 +532,71 @@ final readonly class AccountsController
      */
     public function postSetPassword(Headers $headers, Request $request): Response
     {
-        $body = Body::json($request);
-        $kdf = KdfData::fromFields($body);
-        $key = $body->string('key');
-        $keysFields = $body->optionalObject('keys');
-        $keys = $keysFields === null ? null : [$keysFields->string('encryptedPrivateKey'), $keysFields->string('publicKey')];
-        $passwordHash = $body->string('masterPasswordHash');
-        $hint = $body->optionalString('masterPasswordHint');
-        $orgIdentifier = $body->optionalString('orgIdentifier');
-        $user = $headers->user;
+        $this->setInitialPassword($headers, SetPasswordData::fromFields(Body::json($request)));
 
+        return Json::response(['object' => 'set-password']);
+    }
+
+    /**
+     * POST /api/sso-jit-provision-finish/password: the same for an account
+     * that the first SSO login made, in the current format only.
+     */
+    public function postSsoJitProvisionFinishPassword(Headers $headers, Request $request): EmptyResponse
+    {
+        $this->setInitialPassword($headers, SetPasswordData::fromSsoJitFields(Body::json($request)));
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * accounts::set_initial_password
+     *
+     * @throws ApiError
+     */
+    private function setInitialPassword(Headers $headers, SetPasswordData $data): void
+    {
+        ModelRules::maxLength((string) $data->masterPasswordHint, 50, 'MasterPasswordHint');
+        $user = $headers->user;
         if ($user->private_key !== null || $user->password_hash !== '') {
             throw ApiError::message('Account already initialized, cannot set password');
         }
-        // Checked first, so that a failure can be retried without losing the invitation.
-        $hint = self::cleanPasswordHint($hint);
-        $this->enforcePasswordHintSetting($hint);
-        self::setKdfData($user, $kdf);
-        // The revision date may still be asked with the old stamp.
-        $user->setPassword($passwordHash, $key, false, ['revision_date']);
-        $user->password_hint = $hint;
-        if ($keys !== null) {
-            [$user->private_key, $user->public_key] = $keys;
+        if ($data->password->unprocessable($user->email)) {
+            throw ApiError::message('Unexpected SetPasswordData format', 422);
         }
 
-        if ($orgIdentifier !== null && $orgIdentifier !== self::FAKE_SSO_IDENTIFIER && $orgIdentifier !== self::FAKE_ADMIN_UUID) {
-            $org = Organization::findByUuid($orgIdentifier) ?? throw ApiError::message('Failed to retrieve the associated organization');
+        // Checked first, so that a failure can be retried without losing the invitation.
+        $hint = self::cleanPasswordHint($data->masterPasswordHint);
+        $this->enforcePasswordHintSetting($hint);
+        $accountKeys = AccountKeys::forSetPassword($data->password, $data->accountKeys, $data->keys);
+        $this->setKdfData($user, $data->password->kdf);
+        // The revision date may still be asked with the old stamp.
+        $user->setPassword($data->password->hash, $data->password->key, false, ['revision_date']);
+        $user->password_hint = $hint;
+        $accountKeys?->apply($user);
+        // As in register(), only for a V2 account.
+        if ($accountKeys?->isV2() === true) {
+            $user->key_id = $data->password->keyId;
+        }
+
+        // Without the invitation token, so only the ids that the invitation links carry with SSO_ONLY.
+        $orgId = $data->orgIdentifier;
+        if ($data->acceptInvitation && $orgId !== null && $this->config->bool('sso_enabled') && $this->config->bool('sso_only')
+            && $orgId !== self::FAKE_SSO_IDENTIFIER && $orgId !== self::FAKE_ADMIN_UUID) {
+            $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Failed to retrieve the associated organization');
             $membership = Membership::findByUserAndOrg($user->uuid, $org->uuid) ?? throw ApiError::message('Failed to retrieve the invitation');
             OrganizationsController::acceptOrgInvite($user, $membership, null);
         }
 
         if ($this->config->mailEnabled()) {
             Mail::sendWelcome(strtolower($user->email));
-        } else {
+        } elseif ($data->acceptInvitation) {
             Membership::acceptUserInvitations($user->uuid);
         }
         Event::logUser(Event::USER_CHANGED_PASSWORD, $user->uuid, $headers->device->atype, $headers->ip);
-        $user->save();
 
-        return Json::response(['object' => 'set-password']);
+        // The signature key pair first: if saving the user then fails, the password is not set either.
+        $accountKeys?->saveSignatureKeyPair($user->uuid);
+        $user->save();
     }
 
     /**
@@ -564,9 +625,11 @@ final readonly class AccountsController
             if (! $authentication->kdf->equals($unlock->kdf)) {
                 throw ApiError::message('KDF settings must be equal for authentication and unlock');
             }
-            if ($user->email !== $authentication->salt || $user->email !== $unlock->salt) {
+            $salt = $user->masterPasswordSalt();
+            if ($salt !== $authentication->salt || $salt !== $unlock->salt) {
                 throw ApiError::message('Invalid master password salt');
             }
+            $unlock->checkKeyIdUnchanged($user);
             [$newHash, $key] = [$authentication->masterPasswordAuthenticationHash, $unlock->masterKeyWrappedUserKey];
         } elseif ($newHash === null || $key === null) {
             throw ApiError::message('Invalid request!');
@@ -587,7 +650,8 @@ final readonly class AccountsController
     }
 
     /**
-     * POST /api/accounts/kdf: new KDF settings, and the password hash and key made with them.
+     * POST /api/accounts/kdf: new KDF settings, and the password hash and key
+     * made with them. The sessions stay; they get the new settings by a sync.
      */
     public function postKdf(Headers $headers, Request $request): EmptyResponse
     {
@@ -601,143 +665,119 @@ final readonly class AccountsController
             throw ApiError::message('Invalid password');
         }
         $authentication->check($user, $unlock);
-        self::setKdfData($user, $unlock->kdf);
-        $user->setPassword($authentication->masterPasswordAuthenticationHash, $unlock->masterKeyWrappedUserKey, true, null);
-        try {
-            $user->save();
-        } finally {
-            $this->nt->sendLogout($user, $headers->device);
-        }
+        $unlock->checkKeyIdUnchanged($user);
+        $this->setKdfData($user, $unlock->kdf);
+        $user->setPassword($authentication->masterPasswordAuthenticationHash, $unlock->masterKeyWrappedUserKey, false, null);
+        $user->save();
+
+        $this->nt->sendLogout($user, null, LogOutReason::KdfChange);
+        $this->nt->sendUserUpdate(UpdateType::SyncSettings, $user, null);
 
         return new EmptyResponse;
+    }
+
+    /**
+     * GET /api/accounts/key-management/key-rotation-data
+     */
+    public function getKeyRotationData(Headers $headers): Response
+    {
+        return Json::response(KeyRotation::rotationData($headers->user->uuid));
     }
 
     /**
      * POST /api/accounts/key-management/rotate-user-account-keys: everything
-     * encrypted with the user key, encrypted with a new one. All of it must
-     * be there; the KDF, the email and the key pair stay.
+     * encrypted with the user key, encrypted with a new one, along with a new
+     * master password, which ends every session.
      */
-    public function postRotatekey(Headers $headers, Request $request, CiphersController $ciphers): EmptyResponse
+    public function postRotatekey(Headers $headers, Request $request, KeyRotation $rotation, CiphersController $ciphers): EmptyResponse
     {
         $body = Body::json($request);
-        $unlockData = $body->object('accountUnlockData');
-        $emergencyAccess = array_map(static fn (Fields $f): array => [$f->string('id'), $f->string('keyEncrypted')], $unlockData->objectList('emergencyAccessUnlockData'));
-        $masterPassword = $unlockData->object('masterPasswordUnlockData');
-        $unlock = [
-            'kdfType' => $masterPassword->int('kdfType'),
-            'kdfIterations' => $masterPassword->int('kdfIterations'),
-            'kdfParallelism' => $masterPassword->optionalInt('kdfParallelism'),
-            'kdfMemory' => $masterPassword->optionalInt('kdfMemory'),
-            'email' => $masterPassword->string('email'),
-            'masterKeyAuthenticationHash' => $masterPassword->string('masterKeyAuthenticationHash'),
-            'masterKeyEncryptedUserKey' => $masterPassword->string('masterKeyEncryptedUserKey'),
-        ];
-        $resetPassword = array_map(static fn (Fields $f): array => [$f->string('organizationId'), $f->string('resetPasswordKey')],
-            $unlockData->objectList('organizationAccountRecoveryUnlockData'));
-        $accountKeys = $body->object('accountKeys');
-        $privateKey = $accountKeys->string('userKeyEncryptedAccountPrivateKey');
-        $publicKey = $accountKeys->string('accountPublicKey');
-        $accountData = $body->object('accountData');
-        $cipherData = array_map(CipherData::fromFields(...), $accountData->objectList('ciphers'));
-        // A bug of the 2024.3 clients adds folders without an id.
-        $folders = array_map(static fn (Fields $f): array => [$f->optionalNonEmptyString('id'), $f->string('name')], $accountData->objectList('folders'));
-        $sends = array_map(SendData::fromFields(...), $accountData->objectList('sends'));
+        $unlockFields = $body->object('accountUnlockData');
+        $unlock = MasterPasswordUnlockData::fromFields($unlockFields->object('masterPasswordUnlockData'));
+        $data = KeyRotationData::fromFields($body, $unlockFields);
+        $accountKeys = AccountKeysData::fromFields($body->object('accountKeys'));
         $oldHash = $body->string('oldMasterKeyAuthenticationHash');
-        // Not in Vaultwarden 1.37.5: Bitwarden's RotateUserAccountKeysCommand takes the id of the new key.
-        $newUserKeyId = $body->optionalString('newUserKeyId');
         $user = $headers->user;
+
+        ModelRules::maxLength($oldHash, 300, 'OldMasterKeyAuthenticationHash');
+        $unlock->validate();
+        $data->validate($ciphers->validateCipherData(...));
 
         if (! $this->backoff->checkPassword($user, $oldHash)) {
             throw ApiError::message('Invalid password');
         }
-        // Nothing is changed when one cipher is invalid.
-        $ciphers->validateCipherData($cipherData);
+        if (! $unlock->kdf->matchesUser($user) || ($unlock->masterPasswordSalt ?? $unlock->email) !== $user->masterPasswordSalt()) {
+            throw ApiError::message('The provided master password unlock data is not valid for this user.');
+        }
+        $data->checkContainedKeyId($unlock->containedKeyId);
+        $hint = self::cleanPasswordHint($unlock->masterPasswordHint);
+        $this->enforcePasswordHintSetting($hint);
 
-        $existingCiphers = Cipher::findOwnedByUser($user->uuid)->keyBy('uuid');
-        $existingFolders = Folder::findByUser($user->uuid)->keyBy('uuid');
-        $existingEmergencyAccess = EmergencyAccess::findAllConfirmedByGrantorUuid($user->uuid)->keyBy('uuid');
-        // Only the reset password keys that are set are rotated.
-        $existingMemberships = Membership::findByUser($user->uuid)->filter(static fn (Membership $m): bool => $m->reset_password_key !== null)->keyBy('org_uuid');
-        $existingSends = Send::findByUser($user->uuid)->keyBy('uuid');
-
-        // validate_keydata
-        if ($user->client_kdf_type !== $unlock['kdfType'] || $user->client_kdf_iter !== $unlock['kdfIterations'] || $user->client_kdf_memory !== $unlock['kdfMemory']
-            || $user->client_kdf_parallelism !== $unlock['kdfParallelism'] || $user->email !== $unlock['email']) {
-            throw ApiError::message('Changing the kdf variant or email is not supported during key rotation');
-        }
-        if ($user->public_key !== $publicKey) {
-            throw ApiError::message('Changing the asymmetric keypair is not possible during key rotation');
-        }
-        $personal = array_values(array_filter($cipherData, static fn (CipherData $c): bool => $c->organizationId === null));
-        if (self::missingIds($existingCiphers->keys()->all(), array_map(static fn (CipherData $c): ?string => $c->id, $personal))) {
-            throw ApiError::message('All existing ciphers must be included in the rotation');
-        }
-        if (self::missingIds($existingFolders->keys()->all(), array_column($folders, 0))) {
-            throw ApiError::message('All existing folders must be included in the rotation');
-        }
-        if (self::missingIds($existingEmergencyAccess->keys()->all(), array_column($emergencyAccess, 0))) {
-            throw ApiError::message('All existing emergency access keys must be included in the rotation');
-        }
-        if (self::missingIds($existingMemberships->keys()->all(), array_column($resetPassword, 0))) {
-            throw ApiError::message('All existing reset password keys must be included in the rotation');
-        }
-        if (self::missingIds($existingSends->keys()->all(), array_map(static fn (SendData $d): ?string => $d->id, $sends))) {
-            throw ApiError::message('All existing sends must be included in the rotation');
-        }
-
-        foreach ($folders as [$id, $name]) {
-            if ($id !== null) {
-                $folder = $existingFolders->get($id) ?? throw ApiError::message("Folder doesn't exist");
-                $folder->name = $name;
-                $folder->save();
-            }
-        }
-        foreach ($emergencyAccess as [$id, $keyEncrypted]) {
-            $access = $existingEmergencyAccess->get($id) ?? throw ApiError::message("Emergency access doesn't exist or is not owned by the user");
-            $access->key_encrypted = $keyEncrypted;
-            $access->save();
-        }
-        foreach ($resetPassword as [$orgId, $resetPasswordKey]) {
-            $membership = $existingMemberships->get($orgId) ?? throw ApiError::message("Reset password doesn't exist");
-            $membership->reset_password_key = $resetPasswordKey;
-            $membership->save();
-        }
-        foreach ($sends as $data) {
-            $send = ($data->id === null ? null : $existingSends->get($data->id)) ?? throw ApiError::message("Send doesn't exist");
-            // Like upstream, only the key changes.
-            $send->akey = $data->key;
-            $send->save();
-        }
-        foreach ($personal as $data) {
-            $cipher = ($data->id === null ? null : $existingCiphers->get($data->id)) ?? throw ApiError::message("Cipher doesn't exist");
-            // No sync notifications: the sessions end with the new stamp anyway.
-            $ciphers->updateCipherFromData($cipher, $data, $headers, UpdateType::None);
-        }
-
-        $user->private_key = $privateKey;
-        // The old id names a key that no longer exists, so it goes even when the request names none;
-        // the clients then record the new one, which POST /api/ciphers would refuse otherwise.
-        $user->key_id = $newUserKeyId;
-        $user->setPassword($unlock['masterKeyAuthenticationHash'], $unlock['masterKeyEncryptedUserKey'], true, null);
-        try {
-            $user->save();
-        } finally {
-            // Prevent logging out the client where the user requested this endpoint from.
-            $this->nt->sendLogout($user, $headers->device);
-        }
+        // The sessions end, so an upgrade token is of no use.
+        $rotation->rotate($headers, $accountKeys->validate(), $data->withoutUpgradeToken(), $unlock->masterKeyEncryptedUserKey,
+            ['hash' => $unlock->masterKeyAuthenticationHash, 'hint' => $hint]);
 
         return new EmptyResponse;
     }
 
     /**
-     * POST /api/accounts/key-management/user-key-id: set once.
+     * POST /api/accounts/key-management/rotate-user-keys: a rotation that
+     * leaves the master password alone, for V2 encryption only. Like
+     * upstream, the session is the only proof.
+     */
+    public function postRotateUserKeys(Headers $headers, Request $request, KeyRotation $rotation, CiphersController $ciphers): EmptyResponse
+    {
+        $body = Body::json($request);
+        $accountKeys = AccountKeysData::fromCryptographicState($body->object('wrappedAccountCryptographicState'));
+        $data = KeyRotationData::fromFields($body, $body->object('unlockData'));
+        $method = $body->object('unlockMethodData');
+        $unlockMethod = $method->int('unlockMethod');
+        $unlockFields = $method->optionalObject('masterPasswordUnlockData');
+        $unlock = $unlockFields === null ? null : UnlockData::fromFields($unlockFields);
+        $keyConnectorKey = $method->optionalString('keyConnectorKeyWrappedUserKey');
+        $user = $headers->user;
+
+        $data->validate($ciphers->validateCipherData(...));
+        if ($unlockMethod !== self::UNLOCK_MASTER_PASSWORD) {
+            throw ApiError::message(match ($unlockMethod) {
+                self::UNLOCK_TDE => 'Trusted device encryption is not supported',
+                self::UNLOCK_KEY_CONNECTOR => 'Key connector is not supported',
+                default => 'Unrecognized unlock method',
+            });
+        }
+        if ($unlock === null || $keyConnectorKey !== null) {
+            throw ApiError::message('Invalid MasterPassword unlock method request, MasterPasswordUnlockData must be provided and KeyConnectorKeyWrappedUserKey must be null');
+        }
+        ModelRules::required($unlock->masterKeyWrappedUserKey, 'MasterKeyWrappedUserKey');
+        ModelRules::required($unlock->salt, 'Salt');
+        ModelRules::maxLength($unlock->salt, 256, 'Salt');
+
+        if ($user->password_hash === '' || $user->akey === '') {
+            throw ApiError::message('User is in an invalid state for master password key rotation.');
+        }
+        if ($unlock->salt !== $user->masterPasswordSalt()) {
+            throw ApiError::message('Invalid master password salt.');
+        }
+        if (! $unlock->kdf->matchesUser($user)) {
+            throw ApiError::message('Invalid KDF settings.');
+        }
+        $data->checkContainedKeyId($unlock->containedKeyId);
+
+        $rotation->rotate($headers, $accountKeys->validate(), $data, $unlock->masterKeyWrappedUserKey, null);
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * POST /api/accounts/key-management/user-key-id: for accounts that have
+     * none; afterwards it changes with the key, in a rotation.
      */
     public function postUserKey(Headers $headers, Request $request): EmptyResponse
     {
-        $keyId = Body::json($request)->string('userKeyId');
+        $keyId = KeyId::required(Body::json($request), 'userKeyId');
         $user = $headers->user;
         if ($user->key_id !== null) {
-            throw ApiError::message('Unexpected data', 422);
+            throw ApiError::message('User key id is already set.');
         }
         $user->key_id = $keyId;
         $user->save();
@@ -1035,7 +1075,7 @@ final readonly class AccountsController
         if (! $this->backoff->checkPassword($user, $passwordHash)) {
             throw ApiError::message('Invalid password');
         }
-        $this->kdfUpgrade($user, $passwordHash);
+        $user->checkPersistKdfUpgrade($passwordHash);
 
         return Json::response(MasterPasswordPolicy::forUser($user, $this->config));
     }
@@ -1373,16 +1413,5 @@ final readonly class AccountsController
         } catch (ApiError) {
             return false;
         }
-    }
-
-    /**
-     * Whether some existing ids are not among the provided ones.
-     *
-     * @param  array<int|string>  $existing
-     * @param  list<?string>  $provided
-     */
-    private static function missingIds(array $existing, array $provided): bool
-    {
-        return array_diff(array_map(static fn (int|string $id): string => (string) $id, $existing), array_filter($provided, is_string(...))) !== [];
     }
 }

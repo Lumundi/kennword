@@ -6,6 +6,7 @@ use App\Auth\AdminHeaders;
 use App\Auth\Headers;
 use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
+use App\Auth\KeyRotation;
 use App\Auth\ManagerHeaders;
 use App\Auth\ManagerHeadersLoose;
 use App\Auth\OrgHeaders;
@@ -18,6 +19,7 @@ use App\Http\Data\AuthenticationData;
 use App\Http\Data\Body;
 use App\Http\Data\CipherData;
 use App\Http\Data\Fields;
+use App\Http\Data\KeyId;
 use App\Http\Data\NumberOrString;
 use App\Http\Data\PasswordOrOtpData;
 use App\Http\Data\Query;
@@ -46,14 +48,17 @@ use App\Models\User;
 use App\Notifications\Notify;
 use App\Support\CheckedInt;
 use App\Support\Dates;
+use App\Support\EncString;
 use App\Support\EscapeDebug;
 use App\Support\ItemLimits;
 use App\Support\JsonValue;
 use App\Support\UpdateType;
 use App\Support\Uuid;
 use Closure;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use stdClass;
 use Uri\WhatWg\Url;
 
@@ -74,6 +79,8 @@ final readonly class OrganizationsController
      * sso::FAKE_SSO_IDENTIFIER
      */
     private const string FAKE_SSO_IDENTIFIER = '00000000-01DC-01DC-01DC-000000000000';
+
+    private const string FAKE_SSO_KEY_CACHE = 'vaultwarden:fake_sso_org_public_key';
 
     public function __construct(
         private Config $config,
@@ -213,14 +220,173 @@ final readonly class OrganizationsController
     }
 
     /**
-     * GET /api/organizations/{org_id}/public-key, also the older /keys
+     * GET /api/organizations/{org_id}/public-key, also the older /keys. The
+     * membership is checked here rather than by OrgMemberHeaders, by the same
+     * rule, as SSO users without an organization ask for the fake one.
      */
-    public function getOrganizationPublicKey(OrgMemberHeaders $headers, Request $request, string $orgId): Response
+    public function getOrganizationPublicKey(Headers $headers, Request $request, string $orgId): Response
     {
-        $orgId = $this->orgId($request, $orgId, $headers);
+        $orgId = Uuid::parameter($request, $orgId);
+        if (strcasecmp($orgId, self::FAKE_SSO_IDENTIFIER) === 0 && $headers->user->private_key === null) {
+            return Json::response(Json::sorted(['object' => 'organizationPublicKey', 'publicKey' => self::fakeSsoOrgPublicKey()]));
+        }
+
+        $member = Membership::findByUserAndOrg($headers->user->uuid, $orgId);
+        if ($member === null
+            || ! in_array($member->atype, [Membership::TYPE_OWNER, Membership::TYPE_ADMIN, Membership::TYPE_USER, Membership::TYPE_MANAGER], true)
+            || ! in_array($member->status, [Membership::STATUS_INVITED, Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED], true)) {
+            throw ApiError::message('You need to be a Member of the Organization to call this endpoint', 401);
+        }
         $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Organization not found');
 
         return Json::response(Json::sorted(['object' => 'organizationPublicKey', 'publicKey' => $org->public_key]));
+    }
+
+    /**
+     * fake_sso_org_public_key: the clients wrap an account recovery key with
+     * it that they never send, so it is made once and its private half dropped.
+     *
+     * @throws ApiError
+     */
+    private static function fakeSsoOrgPublicKey(): string
+    {
+        $cache = app(Repository::class);
+        $cached = $cache->get(self::FAKE_SSO_KEY_CACHE);
+        if (is_string($cached)) {
+            return $cached;
+        }
+
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        $pem = $key === false ? null : (openssl_pkey_get_details($key)['key'] ?? null);
+        if (! is_string($pem)) {
+            throw ApiError::message('Failed to generate the organization key');
+        }
+        // The body of the PEM is the base64 of the SPKI.
+        $publicKey = (string) preg_replace('/-----[A-Z ]+-----|\\s/', '', $pem);
+        $cache->forever(self::FAKE_SSO_KEY_CACHE, $publicKey);
+
+        return $publicKey;
+    }
+
+    /**
+     * GET /api/organizations/{org_id}/private-key: wrapped with the
+     * organization key; the account recovery V2 upgrade unwraps the members'
+     * V1 user keys with it.
+     */
+    public function getOrganizationPrivateKey(AdminHeaders $headers, Request $request, string $orgId): Response
+    {
+        $orgId = $this->orgId($request, $orgId, $headers);
+        $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Resource not found.', 404);
+
+        return Json::response(Json::sorted(['object' => 'organizationPrivateKey', 'privateKey' => $org->private_key]));
+    }
+
+    /**
+     * POST /api/organizations/{org_id}/keys/organization-key-id: organizations
+     * are made without the id of their key, so the client of an owner or
+     * admin reports it. The same id again succeeds, another one is a conflict.
+     */
+    public function postOrganizationKeyId(AdminHeaders $headers, Request $request, string $orgId): EmptyResponse
+    {
+        $orgId = Uuid::parameter($request, $orgId);
+        $keyId = KeyId::required(Body::json($request), 'organizationKeyId');
+        $orgId = $this->orgId($request, $orgId, $headers);
+
+        if (! Organization::setKeyIdIfAbsent($orgId, $keyId)) {
+            $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Resource not found.', 404);
+            if ($org->key_id !== $keyId) {
+                throw ApiError::message('Organization key id is already set.', 409);
+            }
+        }
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * GET /api/organizations/{org_id}/users/keys/pending-v2-upgrades: the
+     * members whose account recovery key an owner or admin still has to
+     * re-wrap with their V2 user key, a page at a time. An admin does not get
+     * the owners.
+     */
+    public function getPendingV2Upgrades(AdminHeaders $headers, Request $request, string $orgId): Response
+    {
+        $orgId = Uuid::parameter($request, $orgId);
+        $after = Query::first($request, 'continuationToken');
+        $orgId = $this->orgId($request, $orgId, $headers);
+        $pending = Membership::findPendingV2Upgrades($orgId, $headers->membership->atype === Membership::TYPE_OWNER, $after);
+
+        return Json::response(Json::sorted([
+            'object' => 'list',
+            'data' => array_map(static fn (array $upgrade): array => [
+                'object' => 'organizationUserPendingV2Upgrade',
+                'organizationUserId' => $upgrade['memberId'],
+                'userKeyId' => $upgrade['userKeyId'],
+                'accountRecoveryKey' => $upgrade['accountRecoveryKey'],
+                // Null when it cannot be read: the admin then unenrolls the member.
+                'v2UpgradeToken' => KeyRotation::readUpgradeToken($upgrade['v2UpgradeToken']),
+            ], $pending),
+            'continuationToken' => count($pending) === Membership::MAX_V2_UPGRADES ? $pending[count($pending) - 1]['memberId'] : null,
+        ]));
+    }
+
+    /**
+     * POST /api/organizations/{org_id}/users/keys/v2-upgrades: the re-wrapped
+     * account recovery keys; an entry without one unenrolls the member. A
+     * membership that changed since the read is skipped and stays pending.
+     */
+    public function postV2Upgrades(AdminHeaders $headers, Request $request, string $orgId): EmptyResponse
+    {
+        $orgId = Uuid::parameter($request, $orgId);
+        $upgrades = array_map(static fn (Fields $upgrade): array => [
+            'memberId' => $upgrade->string('organizationUserId'),
+            'userKeyId' => KeyId::required($upgrade, 'userKeyId'),
+            'key' => $upgrade->optionalString('accountRecoveryKey'),
+        ], Body::json($request)->objectList('upgrades'));
+        $orgId = $this->orgId($request, $orgId, $headers);
+
+        if ($upgrades === [] || count($upgrades) > Membership::MAX_V2_UPGRADES) {
+            throw ApiError::message('The field Upgrades must contain between 1 and '.Membership::MAX_V2_UPGRADES.' entries.');
+        }
+        $memberIds = array_column($upgrades, 'memberId');
+        if (count(array_unique($memberIds)) !== count($memberIds)) {
+            throw ApiError::message('An organization user can only be upgraded once per request.');
+        }
+        // The token the key could be made from again is used up with the write.
+        if (array_any($upgrades, static fn (array $upgrade): bool => $upgrade['key'] !== null && ! EncString::isValidRsa($upgrade['key']))) {
+            throw ApiError::message('The field AccountRecoveryKey is not a valid encrypted string.');
+        }
+
+        $includeOwners = $headers->membership->atype === Membership::TYPE_OWNER;
+        $members = [];
+        foreach ($memberIds as $memberId) {
+            $member = Membership::findByUuidAndOrg($memberId, $orgId);
+            if ($member === null || (! $includeOwners && $member->atype === Membership::TYPE_OWNER)) {
+                throw ApiError::message('Resource not found.', 404);
+            }
+            $members[] = $member;
+        }
+
+        // All or none, so that a failure leaves the whole batch pending.
+        $applied = DB::transaction(static function () use ($upgrades, $members, $includeOwners): array {
+            $applied = [];
+            foreach ($upgrades as $index => $upgrade) {
+                if ($members[$index]->applyV2Upgrade($includeOwners, $upgrade['userKeyId'], $upgrade['key'])) {
+                    $applied[] = [$members[$index], $upgrade['key']];
+                }
+            }
+
+            return $applied;
+        });
+
+        foreach ($applied as [$member, $key]) {
+            User::updateUuidRevision($member->user_uuid);
+            // A re-wrapped key is not logged: the member stays enrolled.
+            if ($key === null) {
+                self::logEvent(Event::ORGANIZATION_USER_RESET_PASSWORD_WITHDRAW, $member->uuid, $orgId, $headers);
+            }
+        }
+
+        return new EmptyResponse;
     }
 
     /**
@@ -1063,6 +1229,8 @@ final readonly class OrganizationsController
             'masterPasswordSalt' => $user->masterPasswordSalt(),
             'resetPasswordKey' => $member->reset_password_key,
             'encryptedPrivateKey' => $org->private_key,
+            // Set while the key above still wraps the V1 user key of a member who has V2 encryption now.
+            'v2UpgradeToken' => KeyRotation::readUpgradeToken($member->v2_upgrade_token),
         ]));
     }
 
@@ -1094,6 +1262,8 @@ final readonly class OrganizationsController
         }
 
         $membership->reset_password_key = $resetPasswordKey;
+        // A new key wraps the current user key already; an old token would only get the member unenrolled.
+        $membership->v2_upgrade_token = null;
         $membership->save();
         self::logEvent($resetPasswordKey !== null ? Event::ORGANIZATION_USER_RESET_PASSWORD_ENROLL : Event::ORGANIZATION_USER_RESET_PASSWORD_WITHDRAW,
             $membership->uuid, $orgId, $headers);
@@ -1164,7 +1334,7 @@ final readonly class OrganizationsController
             $data->folderId = null;
             // The organization of the request, whatever the client claims.
             $data->organizationId = $orgId;
-            $cipher = Cipher::new($data->type, $data->name);
+            $cipher = Cipher::new($data->type);
             try {
                 $ciphersController->updateCipherFromData($cipher, $data, $userHeaders, UpdateType::None, $collectionIds);
             } catch (ApiError) {
@@ -1717,6 +1887,8 @@ final readonly class OrganizationsController
         }
         $member->status = Membership::STATUS_ACCEPTED;
         $member->reset_password_key = $resetPasswordKey;
+        // Not upstream: a token from before would belong to another key, as in putResetPasswordEnrollment().
+        $member->v2_upgrade_token = null;
         OrgPolicy::checkUserAllowed($member, 'join');
         $member->save();
 

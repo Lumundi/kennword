@@ -383,8 +383,10 @@ class ItemLimitTest extends TestCase
      */
     private function share(array $ids): array
     {
+        $orgId = Random::uuid();
+
         return ['collectionIds' => [Random::uuid()], 'ciphers' => array_map(
-            fn (string $id): array => [...$this->cipher('2.shared'), 'id' => $id, 'organizationId' => Random::uuid()], $ids)];
+            fn (string $id): array => [...$this->cipher('2.shared'), 'id' => $id, 'organizationId' => $orgId], $ids)];
     }
 
     /**

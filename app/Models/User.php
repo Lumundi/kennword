@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Auth\LoginClaims;
+use App\Auth\StampException;
 use App\Config\Config;
 use App\Http\ApiError;
 use App\Http\Json;
@@ -58,8 +60,6 @@ use Illuminate\Support\Facades\DB;
 final class User extends Model
 {
     public const int CLIENT_KDF_TYPE_DEFAULT = 0;
-
-    public const int CLIENT_KDF_ITER_DEFAULT = 600_000;
 
     /**
      * Status in to_json: no password means the user was invited.
@@ -119,7 +119,7 @@ final class User extends Model
             'equivalent_domains' => '[]',
             'excluded_globals' => '[]',
             'client_kdf_type' => self::CLIENT_KDF_TYPE_DEFAULT,
-            'client_kdf_iter' => self::CLIENT_KDF_ITER_DEFAULT,
+            'client_kdf_iter' => app(Config::class)->int('client_kdf_iter'),
             'verified_at' => null,
             'last_verifying_at' => null,
             'login_verify_count' => 0,
@@ -138,6 +138,14 @@ final class User extends Model
             'security_version' => null,
             'v2_upgrade_token' => null,
         ]);
+    }
+
+    /**
+     * User::is_v2: whether the account has V2 encryption.
+     */
+    public function isV2(): bool
+    {
+        return $this->signed_public_key !== null && $this->security_state !== null && $this->security_version !== null;
     }
 
     /**
@@ -164,7 +172,8 @@ final class User extends Model
     }
 
     /**
-     * Set the password hash and optionally a new user key. The security stamp
+     * Set the password hash and optionally a new user key, with as many
+     * iterations as PASSWORD_ITERATIONS asks for now. The security stamp
      * can be reset, and routes named in $allowNextRoute may keep using the
      * previous stamp for two minutes.
      *
@@ -172,6 +181,7 @@ final class User extends Model
      */
     public function setPassword(string $password, ?string $newKey, bool $resetSecurityStamp, ?array $allowNextRoute): void
     {
+        $this->password_iterations = max($this->password_iterations, app(Config::class)->int('password_iterations'));
         $this->password_hash = self::hashPassword($password, $this->salt, $this->password_iterations);
 
         if ($allowNextRoute !== null) {
@@ -186,30 +196,89 @@ final class User extends Model
     }
 
     /**
-     * A new stamp signs out every session; the devices get new refresh tokens.
+     * User::check_persist_kdf_upgrade: raises the iterations of the stored
+     * hash to PASSWORD_ITERATIONS once the password is known to be right.
+     * Only while the stored hash is still the one that was checked, so that
+     * it cannot undo a password change made meanwhile.
+     *
+     * @throws ApiError
+     */
+    public function checkPersistKdfUpgrade(string $passwordHash): void
+    {
+        $oldIterations = $this->password_iterations;
+        $oldHash = $this->password_hash;
+        if ($oldIterations >= app(Config::class)->int('password_iterations')) {
+            return;
+        }
+        $this->setPassword($passwordHash, null, resetSecurityStamp: false, allowNextRoute: null);
+
+        try {
+            self::query()->where('uuid', $this->uuid)->where('password_iterations', $oldIterations)
+                ->where('password_hash', self::binaryStream($oldHash))
+                ->update([
+                    'updated_at' => NaiveDateTime::format(Dates::now()),
+                    'password_iterations' => $this->password_iterations,
+                    'password_hash' => self::binaryStream($this->password_hash),
+                ]);
+        } catch (QueryException) {
+            throw ApiError::message('Error updating user KDF iterations');
+        }
+    }
+
+    /**
+     * A new stamp signs out every session; the devices get new refresh
+     * tokens. Route exceptions stay until they expire, as they are set for
+     * the stamp being replaced; the grace of a key rotation ends.
      */
     public function resetSecurityStamp(): void
     {
         $this->security_stamp = Random::uuid();
+        $this->setStampExceptions(array_filter($this->stampExceptions(), static fn (StampException $e): bool => $e->routes !== null && ! $e->isExpired()));
         Device::rotateRefreshTokensByUser($this->uuid);
     }
 
     /**
+     * A new stamp after a key rotation: the access tokens already issued may
+     * run out, as Bitwarden only checks the stamp on a refresh.
+     */
+    public function resetSecurityStampAfterKeyRotation(): void
+    {
+        $previousStamp = $this->security_stamp;
+        $grace = array_filter($this->stampExceptions(), static fn (StampException $e): bool => $e->routes === null && ! $e->isExpired());
+
+        $this->resetSecurityStamp();
+
+        $grace[] = new StampException(null, $previousStamp, Dates::now()->getTimestamp() + LoginClaims::DEFAULT_VALIDITY);
+        $this->setStampExceptions([...$this->stampExceptions(), ...$grace]);
+    }
+
+    /**
+     * The routes may be called with the current stamp for two more minutes.
+     *
      * @param  list<string>  $routes  Names of the Rust handlers
      */
     public function setStampException(array $routes): void
     {
-        // UserStampException serializes its fields in this order.
-        $this->stamp_exception = Json::encode([
-            'routes' => $routes,
-            'security_stamp' => $this->security_stamp,
-            'expire' => Dates::now()->getTimestamp() + 120,
-        ]);
+        $this->setStampExceptions([new StampException($routes, $this->security_stamp, Dates::now()->getTimestamp() + 120)]);
     }
 
-    public function resetStampException(): void
+    /**
+     * The previous stamps that are still accepted, expired ones included.
+     *
+     * @return list<StampException>
+     */
+    public function stampExceptions(): array
     {
-        $this->stamp_exception = null;
+        return StampException::listFromJson($this->stamp_exception);
+    }
+
+    /**
+     * @param  array<StampException>  $exceptions
+     */
+    private function setStampExceptions(array $exceptions): void
+    {
+        $this->stamp_exception = $exceptions === [] ? null
+            : Json::encode(array_map(static fn (StampException $exception): array => $exception->toArray(), array_values($exceptions)));
     }
 
     /**
@@ -229,6 +298,14 @@ final class User extends Model
     }
 
     /**
+     * User::v2_signature_key_pair
+     */
+    private function signatureKeyPair(): ?UserSignatureKeyPair
+    {
+        return $this->isV2() ? UserSignatureKeyPair::findByUser($this->uuid) : null;
+    }
+
+    /**
      * The `accountKeys` object (upstream's PrivateKeysResponseModel), null without a key pair.
      *
      * @return array<string, mixed>|null
@@ -239,16 +316,38 @@ final class User extends Model
             return null;
         }
 
+        $signatureKeyPair = $this->signatureKeyPair();
+
         return Json::sorted([
             'publicKeyEncryptionKeyPair' => [
                 'wrappedPrivateKey' => $this->private_key,
                 'publicKey' => $this->public_key,
-                'signedPublicKey' => null,
+                'signedPublicKey' => $signatureKeyPair === null ? null : $this->signed_public_key,
                 'object' => 'publicKeyEncryptionKeyPair',
             ],
-            'securityState' => null,
-            'signatureKeyPair' => null,
+            'securityState' => $signatureKeyPair === null ? null : [
+                'securityState' => $this->security_state,
+                'securityVersion' => $this->security_version,
+            ],
+            'signatureKeyPair' => $signatureKeyPair?->toApi(),
             'object' => 'privateKeys',
+        ]);
+    }
+
+    /**
+     * User::public_keys_json: what others need to encrypt for the user.
+     *
+     * @return array<string, mixed>
+     */
+    public function publicKeysJson(): array
+    {
+        $signatureKeyPair = $this->signatureKeyPair();
+
+        return Json::sorted([
+            'publicKey' => $this->public_key,
+            'signedPublicKey' => $signatureKeyPair === null ? null : $this->signed_public_key,
+            'verifyingKey' => $signatureKeyPair?->verifying_key,
+            'object' => 'publicKeys',
         ]);
     }
 
@@ -352,6 +451,7 @@ final class User extends Model
         TwoFactor::deleteAllByUser($this->uuid);
         self::deleteRowsOf('twofactor_incomplete', $this->uuid, 'Error in twofactor_incomplete::delete_all_by_user()');
         WebauthnCredential::deleteAllByUser($this->uuid);
+        UserSignatureKeyPair::deleteAllByUser($this->uuid);
         Invitation::take($this->email);
 
         try {

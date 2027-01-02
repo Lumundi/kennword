@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\DB;
  * @property string $billing_email
  * @property ?string $private_key
  * @property ?string $public_key
+ * @property ?string $key_id The id of the organization key, reported by the client of an owner or admin
  */
 final class Organization extends Model
 {
@@ -35,7 +36,31 @@ final class Organization extends Model
             'billing_email' => mb_strtolower($billingEmail),
             'private_key' => $privateKey,
             'public_key' => $publicKey,
+            'key_id' => null,
         ]);
+    }
+
+    /**
+     * Only setKeyIdIfAbsent() writes the key id of an existing organization,
+     * so that a copy read earlier cannot put an older one back.
+     */
+    protected function insertOnlyColumns(): array
+    {
+        return ['key_id'];
+    }
+
+    /**
+     * Organization::set_key_id_if_absent: whether it was recorded now.
+     *
+     * @throws ApiError
+     */
+    public static function setKeyIdIfAbsent(string $uuid, string $keyId): bool
+    {
+        try {
+            return self::query()->where('uuid', $uuid)->whereNull('key_id')->update(['key_id' => $keyId]) === 1;
+        } catch (QueryException) {
+            throw ApiError::message('Error setting the organization key id');
+        }
     }
 
     /**

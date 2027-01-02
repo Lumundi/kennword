@@ -419,6 +419,31 @@ final readonly class EmergencyAccessController
     }
 
     /**
+     * GET /api/emergency-access/{emer_id}/{cipher_id}/attachment/{attachment_id}:
+     * an attachment of the grantor's own ciphers with a download URL, for a
+     * grantee with approved view access.
+     */
+    public function getEmergencyAccessAttachment(Headers $headers, Request $request, string $emerId, string $cipherId, string $attachmentId): Response
+    {
+        $emerId = Uuid::parameter($request, $emerId);
+        $cipherId = Uuid::parameter($request, $cipherId);
+        $attachmentId = Uuid::idParameter($request, $attachmentId);
+        $this->checkEmergencyAccessEnabled();
+
+        $access = EmergencyAccess::findByUuidAndGranteeUuid($emerId, $headers->user->uuid) ?? throw ApiError::message('Emergency access not valid.');
+        if (! self::isValidRequest($access, $headers->user->uuid, EmergencyAccess::TYPE_VIEW)) {
+            throw ApiError::message('Emergency access not valid.');
+        }
+
+        $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
+        if ($cipher->user_uuid !== $access->grantor_uuid || $cipher->organization_uuid !== null) {
+            throw ApiError::message('Cipher is not accessible');
+        }
+
+        return Json::response(CiphersController::attachmentOfCipher($cipherId, $attachmentId)->toApiForDownload($headers->host));
+    }
+
+    /**
      * POST /api/emergency-access/{emer_id}/takeover: what the grantee needs
      * to set a new master password for the grantor.
      */

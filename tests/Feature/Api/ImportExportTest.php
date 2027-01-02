@@ -46,12 +46,18 @@ class ImportExportTest extends TestCase
             'organizationId' => Random::uuid(), 'folderId' => Random::uuid()];
 
         $this->postJson("/api/ciphers/import-organization?organizationId={$org}", [
-            'ciphers' => [$note('2.one'), $note('2.two'), ['type' => 1, 'name' => '2.broken', 'encryptedFor' => $owner->uuid]],
+            'ciphers' => [$note('2.one'), ['type' => 1, 'name' => '2.broken', 'encryptedFor' => $owner->uuid]],
+            'collections' => [], 'collectionRelationships' => [],
+        ], $auth)->assertStatus(400)->assertJsonPath('validationErrors', ['Ciphers[1].Type' => ['Data missing']]);
+        $this->assertSame(0, Cipher::findByOrg($org)->count());
+
+        $this->postJson("/api/ciphers/import-organization?organizationId={$org}", [
+            'ciphers' => [$note('2.one'), $note('2.two')],
             'collections' => [['name' => '2.ignored', 'id' => $first], ['name' => '2.new']],
             'collectionRelationships' => [['key' => 0, 'value' => 0], ['key' => 1, 'value' => 1], ['key' => 0, 'value' => 1]],
         ], $auth)->assertStatus(200);
 
-        // The broken cipher is skipped; the others belong to the organization.
+        // They belong to this organization, whatever they say.
         $this->assertSame(2, Cipher::findByOrg($org)->count());
         $this->assertSame(['2.first', '2.new'], OrgCollection::findByOrganization($org)->pluck('name')->sort()->values()->all());
         $one = Cipher::query()->where('name', '2.one')->first();

@@ -508,7 +508,7 @@ final readonly class IdentityController
         $this->checkClientVersion($user, $ip);
 
         if ($authRequest === null) {
-            $this->accounts->kdfUpgrade($user, $password);
+            $user->checkPersistKdfUpgrade($password);
         }
 
         if ($user->verified_at === null && $this->config->mailEnabled() && $this->config->bool('signups_verify')) {
@@ -899,7 +899,7 @@ final readonly class IdentityController
             'KdfParallelism' => $user->client_kdf_parallelism,
             'ForcePasswordReset' => false,
             'scope' => AuthMethod::UserApiKey->scope(),
-            'AccountKeys' => self::accountKeys($user),
+            'AccountKeys' => $user->accountKeysJson(),
             'UserDecryptionOptions' => UserDecryption::forToken($user, $loginDevice, withTrusted: false, config: $this->config),
         ]));
     }
@@ -935,7 +935,7 @@ final readonly class IdentityController
             'ForcePasswordReset' => false,
             'MasterPasswordPolicy' => MasterPasswordPolicy::forIdentity($user, $this->config),
             'scope' => $tokens->scope(),
-            'AccountKeys' => self::accountKeys($user),
+            'AccountKeys' => $user->accountKeysJson(),
             'UserDecryptionOptions' => $decryption,
         ];
         if ($user->akey !== '') {
@@ -1236,25 +1236,6 @@ final readonly class IdentityController
         } catch (ApiError $error) {
             logger()->error("Error auto-sending email verification email: {$error->getMessage()}");
         }
-    }
-
-    /**
-     * @return array<string, mixed>|null
-     */
-    private static function accountKeys(User $user): ?array
-    {
-        if ($user->private_key === null) {
-            return null;
-        }
-
-        return Json::sorted([
-            'publicKeyEncryptionKeyPair' => [
-                'wrappedPrivateKey' => $user->private_key,
-                'publicKey' => $user->public_key,
-                'Object' => 'publicKeyEncryptionKeyPair',
-            ],
-            'Object' => 'privateKeys',
-        ]);
     }
 
     private function prelogin(Request $request): Response

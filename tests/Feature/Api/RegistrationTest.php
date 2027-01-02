@@ -128,6 +128,7 @@ class RegistrationTest extends TestCase
             'emailVerificationToken' => $token,
             'masterPasswordAuthentication' => ['kdf' => $kdf, 'salt' => 'grace@example.com', 'masterPasswordAuthenticationHash' => 'hash'],
             'masterPasswordUnlock' => ['kdf' => $kdf, 'salt' => 'grace@example.com', 'masterKeyWrappedUserKey' => 'wrapped'],
+            'userAsymmetricKeys' => ['encryptedPrivateKey' => 'private', 'publicKey' => 'public'],
         ], ['Accept' => 'application/json'])->assertStatus(400)->assertJsonPath('message', 'Email verification token does not match email');
 
         $this->postJson('/identity/accounts/register/finish', [
@@ -135,6 +136,7 @@ class RegistrationTest extends TestCase
             'emailVerificationToken' => $token,
             'masterPasswordAuthentication' => ['kdf' => $kdf, 'salt' => 'grace@example.com', 'masterPasswordAuthenticationHash' => 'hash'],
             'masterPasswordUnlock' => ['kdf' => $kdf, 'salt' => 'grace@example.com', 'masterKeyWrappedUserKey' => 'wrapped'],
+            'userAsymmetricKeys' => ['encryptedPrivateKey' => 'private', 'publicKey' => 'public'],
         ])->assertStatus(200);
 
         $user = User::findByMail('grace@example.com');
@@ -156,10 +158,12 @@ class RegistrationTest extends TestCase
     {
         $token = $this->tokenFor('henry@example.com');
         $base = ['email' => 'henry@example.com', 'emailVerificationToken' => $token, 'kdf' => 0, 'kdfIterations' => 600000,
-            'masterPasswordHash' => 'h', 'key' => 'k'];
+            'masterPasswordHash' => 'h', 'key' => 'k', 'keys' => ['encryptedPrivateKey' => 'private', 'publicKey' => 'public']];
 
-        $this->postJson('/identity/accounts/register/finish', [...$base, 'kdfIterations' => 5000])
-            ->assertStatus(400)->assertJsonPath('message', 'PBKDF2 KDF iterations must be at least 100000.');
+        $this->postJson('/identity/accounts/register/finish', [...$base, 'kdfIterations' => 599_999])
+            ->assertStatus(400)->assertJsonPath('message', 'PBKDF2 KDF iterations must be at least 600000.');
+        $this->postJson('/identity/accounts/register/finish', [...$base, 'keys' => null])
+            ->assertStatus(400)->assertJsonPath('message', 'PublicKey and WrappedPrivateKey not found in RequestModel');
         $this->postJson('/identity/accounts/register/finish', ['email' => 'henry@example.com', 'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'h', 'key' => 'k'])
             ->assertStatus(400)->assertJsonPath('message', 'Registration is missing required parameters');
         $this->postJson('/identity/accounts/register/finish', ['email' => 'henry@example.com'])->assertStatus(422);
@@ -182,7 +186,7 @@ class RegistrationTest extends TestCase
         foreach (['Kim@Example.com', 'lee@example.com'] as $email) {
             $token = $this->tokenFor(strtolower($email));
             $response = $this->postJson('/identity/accounts/register/finish', ['email' => strtolower($email), 'emailVerificationToken' => $token,
-                'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'h', 'key' => 'k']);
+                'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'h', 'key' => 'k', 'keys' => ['encryptedPrivateKey' => 'private', 'publicKey' => 'public']]);
 
             if ($email === 'lee@example.com') {
                 // Without a linked identity, an account without a master password may still get one.
@@ -208,7 +212,8 @@ class RegistrationTest extends TestCase
         $token = $this->postJson('/identity/accounts/register/send-verification-email', ['email' => 'ida@example.com'])->assertStatus(200)->json();
         $this->assertIsString($token);
         $this->postJson('/identity/accounts/register/finish', ['email' => 'ida@example.com', 'emailVerificationToken' => $token,
-            'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'h', 'key' => 'k'])->assertStatus(200);
+            'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'h', 'key' => 'k',
+            'keys' => ['encryptedPrivateKey' => 'private', 'publicKey' => 'public']])->assertStatus(200);
         $this->assertNull(Invitation::findByMail('ida@example.com'));
     }
 

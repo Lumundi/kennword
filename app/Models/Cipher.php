@@ -66,7 +66,10 @@ final class Cipher extends Model
         ];
     }
 
-    public static function new(int $atype, string $name): self
+    /**
+     * The name comes with the data, which a blob-encrypted cipher has it inside of.
+     */
+    public static function new(int $atype, string $name = ''): self
     {
         $now = Dates::now();
 
@@ -89,6 +92,22 @@ final class Cipher extends Model
     }
 
     /**
+     * cipher::is_data_blob_encrypted: whether `data` is the blob of a V2
+     * account's cipher, known by its `format_version`.
+     */
+    public static function isDataBlobEncrypted(string $data): bool
+    {
+        [$ok, $value] = JsonValue::decode($data);
+
+        return $ok && self::isBlobValue($value);
+    }
+
+    private static function isBlobValue(mixed $value): bool
+    {
+        return $value instanceof stdClass && property_exists($value, 'format_version');
+    }
+
+    /**
      * Cipher::to_json. A user's view (CipherSyncType::User) carries the folder,
      * favorite, archive and access flags; an organization's view (as admins
      * list the organization's ciphers) leaves them out.
@@ -104,6 +123,8 @@ final class Cipher extends Model
         $key = self::TYPE_KEYS[$this->atype] ?? throw ApiError::message("Cipher {$this->uuid} has an invalid type {$this->atype}");
 
         $attachments = Attachment::findByCipher($this->uuid);
+        // Parsed once, as it can be large.
+        [$ok, $typeData] = JsonValue::decode($this->data);
 
         $json = [
             'object' => 'cipherDetails',
@@ -121,8 +142,9 @@ final class Cipher extends Model
             'collectionIds' => $sync === null ? $this->adminCollections($userUuid) : ($sync['collections'][$this->uuid] ?? []),
             'name' => $this->name,
             'notes' => $this->notes,
-            'fields' => $this->fieldsJson(),
-            'passwordHistory' => $this->passwordHistoryJson(),
+            // Like upstream, what is stored as NULL is sent as null, not [].
+            'fields' => $this->fields === null ? null : $this->fieldsJson(),
+            'passwordHistory' => $this->password_history === null ? null : $this->passwordHistoryJson(),
             // Every type is listed as null; only the cipher's own is filled in below.
             'login' => null,
             'secureNote' => null,
@@ -147,7 +169,13 @@ final class Cipher extends Model
             // The newer form, read by clients since v2025.6.0.
             $json['permissions'] = ['delete' => ! $readOnly, 'restore' => ! $readOnly];
         }
-        $json[$key] = $this->typeDataJson();
+        if ($ok && self::isBlobValue($typeData)) {
+            // Sent as it is, with the structured fields null.
+            $json['data'] = $this->data;
+            $json['name'] = null;
+        } else {
+            $json[$key] = $this->typeDataJson($ok ? $typeData : null);
+        }
 
         return Json::sorted($json);
     }
@@ -761,11 +789,10 @@ final class Cipher extends Model
     /**
      * The type-specific data, repaired where clients would choke on it.
      */
-    private function typeDataJson(): mixed
+    private function typeDataJson(mixed $decoded): mixed
     {
-        [$ok, $decoded] = JsonValue::decode($this->data);
-        // LowerCase<Value> reads objects only; anything else becomes an empty object.
-        $data = $ok && $decoded instanceof stdClass ? JsonValue::lowercaseKeys($decoded) : new stdClass;
+        // Anything but an object becomes an empty one.
+        $data = $decoded instanceof stdClass ? JsonValue::lowercaseKeys($decoded) : new stdClass;
 
         if ($this->atype === 1) {
             $data = is_array($data) ? $data : [];

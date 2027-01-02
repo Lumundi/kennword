@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Models;
 
+use App\Auth\StampException;
 use App\Http\ApiError;
 use App\Models\Casts\NaiveDateTime;
 use App\Models\Device;
@@ -40,7 +41,7 @@ class UserAndDeviceTest extends TestCase
         $this->assertFalse($stored->checkValidPassword('wrong-hash'));
         $this->assertSame('encrypted-user-key', $stored->akey);
         $this->assertSame(600_000, $stored->password_iterations);
-        $this->assertSame(User::CLIENT_KDF_ITER_DEFAULT, $stored->client_kdf_iter);
+        $this->assertSame(600_000, $stored->client_kdf_iter);
         $this->assertTrue($stored->enabled);
         $this->assertSame('[]', $stored->equivalent_domains);
         $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $stored->uuid);
@@ -124,13 +125,58 @@ class UserAndDeviceTest extends TestCase
         $user = User::new('dave@example.com');
         $user->setStampException(['post_password', 'post_kdf']);
 
-        $exception = json_decode((string) $user->stamp_exception, true);
-        $this->assertIsArray($exception);
-        $this->assertSame(['routes', 'security_stamp', 'expire'], array_keys($exception));
-        $this->assertSame($user->security_stamp, $exception['security_stamp']);
+        $exceptions = json_decode((string) $user->stamp_exception, true);
+        $this->assertIsArray($exceptions);
+        $this->assertSame(['routes', 'security_stamp', 'expire'], array_keys((array) ($exceptions[0] ?? null)));
+        $this->assertCount(1, $user->stampExceptions());
+        $this->assertSame($user->security_stamp, $user->stampExceptions()[0]->securityStamp);
 
-        $user->resetStampException();
-        $this->assertNull($user->stamp_exception);
+        foreach (['', 'null', '{}', '[1]', '[{"security_stamp":"x","expire":4000000000}]', '[{"routes":[1],"security_stamp":"x","expire":4000000000}]'] as $broken) {
+            $user->stamp_exception = $broken;
+            $this->assertSame([], $user->stampExceptions(), $broken);
+        }
+    }
+
+    public function test_a_reset_keeps_route_exceptions_and_a_rotation_its_grace(): void
+    {
+        $this->useDatabase('sqlite');
+        $user = User::new('dave@example.com');
+        $first = $user->security_stamp;
+        $user->resetSecurityStampAfterKeyRotation();
+        $second = $user->security_stamp;
+        $user->resetSecurityStampAfterKeyRotation();
+        $this->assertSame([[$first, null], [$second, null]], array_map(static fn (StampException $e): array => [$e->securityStamp, $e->routes], $user->stampExceptions()));
+
+        // The exceptions of a password change replace them, and outlive the reset that comes with it.
+        $third = $user->security_stamp;
+        $user->setPassword('hash', null, resetSecurityStamp: true, allowNextRoute: ['get_contacts']);
+        $this->assertSame([[$third, ['get_contacts']]], array_map(static fn (StampException $e): array => [$e->securityStamp, $e->routes], $user->stampExceptions()));
+    }
+
+    #[DataProvider('drivers')]
+    public function test_the_hash_is_only_upgraded_while_it_is_the_one_checked(string $driver): void
+    {
+        $this->useDatabase($driver);
+        $user = User::new('dave@example.com');
+        $user->setPassword('old', null, resetSecurityStamp: false, allowNextRoute: null);
+        $user->save();
+        $iterations = $user->password_iterations;
+        $this->changeVaultwardenEnvironment(['PASSWORD_ITERATIONS' => (string) ($iterations + 1)]);
+
+        $stale = User::findByUuid($user->uuid);
+        $user->setPassword('new', null, resetSecurityStamp: false, allowNextRoute: null);
+        $user->password_iterations = $iterations;
+        $user->password_hash = User::hashPassword('new', $user->salt, $iterations);
+        $user->save();
+        $stale?->checkPersistKdfUpgrade('old');
+        $stored = User::query()->where('uuid', $user->uuid)->firstOrFail();
+        $this->assertSame($iterations, $stored->password_iterations);
+        $this->assertTrue($stored->checkValidPassword('new'));
+
+        $stored->checkPersistKdfUpgrade('new');
+        $stored = User::query()->where('uuid', $user->uuid)->firstOrFail();
+        $this->assertSame($iterations + 1, $stored->password_iterations);
+        $this->assertTrue($stored->checkValidPassword('new'));
     }
 
     public function test_timestamps_with_nanoseconds_from_diesel_are_read(): void

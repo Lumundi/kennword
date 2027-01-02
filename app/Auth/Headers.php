@@ -6,7 +6,6 @@ use App\Config\Config;
 use App\Http\Unauthorized;
 use App\Models\Device;
 use App\Models\User;
-use App\Support\Dates;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Throwable;
@@ -98,19 +97,15 @@ final readonly class Headers
     }
 
     /**
-     * After a password change, the routes in the stamp exception may still
-     * use the previous stamp for two minutes.
+     * After a password change, some routes may still use the previous stamp
+     * for two minutes; after a key rotation, all of them until the token
+     * expires. Expired exceptions are only dropped when the stamp is reset
+     * again: saving the user here could undo a newer reset.
      *
      * @throws Unauthorized
      */
     private static function checkStampException(Request $request, User $user, LoginClaims $claims): void
     {
-        $exception = json_decode((string) $user->stamp_exception, true);
-        if (! is_array($exception) || ! is_array($exception['routes'] ?? null)
-            || ! is_string($exception['security_stamp'] ?? null) || ! is_int($exception['expire'] ?? null)) {
-            throw new Unauthorized('Invalid security stamp');
-        }
-
         // Route names end in the name of the Rust handler, which is what the exception lists.
         $route = $request->route()?->getName();
         if ($route === null) {
@@ -119,22 +114,8 @@ final readonly class Headers
         $separator = strrpos($route, '::');
         $handler = $separator === false ? $route : substr($route, $separator + 2);
 
-        if (Dates::now()->getTimestamp() > $exception['expire']) {
-            // An expired exception is removed, so that it is not checked again.
-            $user->resetStampException();
-            try {
-                $user->save();
-            } catch (Throwable $error) {
-                logger()->error("Error updating user: {$error->getMessage()}");
-            }
-
-            throw new Unauthorized('Stamp exception is expired');
-        }
-        if (! in_array($handler, $exception['routes'], true)) {
-            throw new Unauthorized('Invalid security stamp: Current route and exception route do not match');
-        }
-        if ($exception['security_stamp'] !== $claims->sstamp) {
-            throw new Unauthorized('Invalid security stamp for matched stamp exception');
+        if (! array_any($user->stampExceptions(), static fn (StampException $exception): bool => $exception->allows($claims->sstamp, $handler))) {
+            throw new Unauthorized('Invalid security stamp');
         }
     }
 

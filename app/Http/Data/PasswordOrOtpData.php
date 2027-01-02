@@ -44,7 +44,7 @@ final readonly class PasswordOrOtpData
         [$passwordHash, $otp] = [$this->masterPasswordHash, $this->otp];
         match (true) {
             $passwordHash !== null && $otp === null => $backoff->checkPassword($user, $passwordHash)
-                ?: throw ApiError::message('Invalid password'),
+                ? $user->checkPersistKdfUpgrade($passwordHash) : throw ApiError::message('Invalid password'),
             $passwordHash === null && $otp !== null => $backoff->attempt($user->uuid,
                 static fn (): bool => self::validateProtectedActionOtp($otp, $user->uuid, $config)),
             default => throw ApiError::message('No validation provided'),

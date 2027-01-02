@@ -81,15 +81,35 @@ final class Attachment extends Model
     }
 
     /**
-     * Attachment::to_json: the download URL carries a one-minute token.
+     * Attachment::to_json, as the sync and the cipher responses list it. The
+     * URL only names the file; clients get one that downloads from the
+     * attachment routes.
      *
      * @return array<string, mixed>
      */
     public function toApi(string $host): array
     {
+        return $this->jsonWithUrl("{$host}/attachments/{$this->cipher_uuid}/{$this->id}");
+    }
+
+    /**
+     * Attachment::to_json_for_download: the URL carries a one-minute token.
+     *
+     * @return array<string, mixed>
+     */
+    public function toApiForDownload(string $host): array
+    {
+        return $this->jsonWithUrl("{$host}/attachments/{$this->cipher_uuid}/{$this->id}?token={$this->downloadToken()}");
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function jsonWithUrl(string $url): array
+    {
         return Json::sorted([
             'id' => $this->id,
-            'url' => "{$host}/attachments/{$this->cipher_uuid}/{$this->id}?token={$this->downloadToken()}",
+            'url' => $url,
             'fileName' => $this->file_name,
             'size' => (string) $this->file_size,
             'sizeName' => self::displaySize($this->file_size),

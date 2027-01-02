@@ -136,17 +136,12 @@ final readonly class CiphersController
     {
         $data = CipherData::fromFields(Body::json($request));
 
-        if ($data->encryptedFor !== $headers->user->uuid) {
-            throw ApiError::message('Invalid user cipher', 422);
-        }
-        if ($data->encryptedByKeyId !== null && $headers->user->key_id !== null && $data->encryptedByKeyId !== $headers->user->key_id) {
-            throw ApiError::message('Invalid key cipher', 422);
-        }
+        $data->checkEncryptedBy($headers->user, $data->organizationId !== null);
 
         // Mobile clients send 0001-01-01T00:00:00 here; a new cipher has no revision to compare.
         $data->lastKnownRevisionDate = null;
 
-        $cipher = Cipher::new($data->type, $data->name);
+        $cipher = Cipher::new($data->type);
         $this->updateCipherFromData($cipher, $data, $headers, UpdateType::SyncCipherCreate);
 
         return Json::response($cipher->toApi($headers->host, $headers->user->uuid));
@@ -163,13 +158,11 @@ final readonly class CiphersController
         $collectionIds = $body->stringList('collectionIds', 'CollectionIds');
         self::checkCollectionCount($collectionIds);
 
-        if ($data->encryptedFor !== $headers->user->uuid) {
-            throw ApiError::message('Invalid user cipher', 422);
-        }
+        $data->checkEncryptedBy($headers->user, $data->organizationId !== null);
         // Checked here too, or an empty cipher would be saved below.
         $this->enforcePersonalOwnershipPolicy($data, $headers);
 
-        $cipher = Cipher::new($data->type, $data->name);
+        $cipher = Cipher::new($data->type);
         $cipher->user_uuid = $headers->user->uuid;
         $cipher->save();
 
@@ -229,7 +222,7 @@ final readonly class CiphersController
             $data->folderId = isset($folderOfCipher[$index]) ? ($folderIds[$folderOfCipher[$index]] ?? null) : null;
             // A personal import always creates personal ciphers, the organization ID is ignored instead of rejected
             $data->organizationId = null;
-            $cipher = Cipher::new($data->type, $data->name);
+            $cipher = Cipher::new($data->type);
             $this->updateCipherFromData($cipher, $data, $headers, UpdateType::None);
         }
 
@@ -263,6 +256,7 @@ final readonly class CiphersController
         if (Cipher::findByUuid($cipherId)?->user_uuid !== $headers->user->uuid) {
             throw ApiError::message("Cipher doesn't exist", 404);
         }
+        $data->checkEncryptedFor($headers->user->uuid);
 
         return Json::response($this->shareCipherByUuid($cipherId, $data, $collectionIds, $headers));
     }
@@ -281,22 +275,29 @@ final readonly class CiphersController
         if ($ciphers === []) {
             throw ApiError::message('You must select at least one cipher.');
         }
+        if (array_any($ciphers, static fn (CipherData $cipher): bool => $cipher->id === null || $cipher->organizationId === null)) {
+            throw ApiError::message('All Ciphers must have an Id and OrganizationId.');
+        }
+        if (array_any($ciphers, static fn (CipherData $cipher): bool => $cipher->organizationId !== $ciphers[0]->organizationId)) {
+            throw ApiError::message('All ciphers must be for the same organization.');
+        }
         if ($collectionIds === []) {
             throw ApiError::message('You must select at least one collection.');
-        }
-        foreach ($ciphers as $cipher) {
-            $cipher->id ?? throw ApiError::message('Request missing ids field');
-            $cipher->organizationId ?? throw ApiError::message('Cipher OrganizationId is required.');
         }
         // Bitwarden's PutShareMany has no limit; its web vault selects at most 500 items.
         ItemLimits::checkBulk(count($ciphers), 'share');
         self::checkCollectionCount($collectionIds);
-        // Only the user's own ciphers, all checked before anything is written.
-        $owned = Cipher::findOwnedByUser($headers->user->uuid)->pluck('uuid')->all();
         foreach ($ciphers as $cipher) {
-            if (! in_array($cipher->id, $owned, true)) {
-                throw ApiError::message('Trying to share ciphers that you do not own.');
-            }
+            $cipher->validate();
+        }
+        foreach ($ciphers as $cipher) {
+            $cipher->checkEncryptedFor($headers->user->uuid);
+        }
+        // Only the user's own ciphers, all checked before anything is written.
+        $owned = Cipher::findOwnedByUser($headers->user->uuid)->keyBy('uuid');
+        foreach ($ciphers as $cipher) {
+            $saved = ($cipher->id === null ? null : $owned->get($cipher->id)) ?? throw ApiError::message('Trying to share ciphers that you do not own.');
+            $this->validateCipherUpdate($saved, $cipher, $headers, UpdateType::None);
         }
 
         $responses = [];
@@ -385,6 +386,8 @@ final readonly class CiphersController
         if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
             throw ApiError::message('Cipher is not write accessible');
         }
+        // Against the cipher as it is rather than the organization the client claims.
+        $data->checkEncryptedBy($headers->user, $cipher->organization_uuid !== null);
 
         // Moving a cipher into an organization is only possible through the share endpoints
         if ($cipher->organization_uuid !== $data->organizationId) {
@@ -435,12 +438,40 @@ final readonly class CiphersController
             throw ApiError::message('Cipher is not accessible');
         }
 
-        $attachment = Attachment::findById($attachmentId) ?? throw ApiError::message("Attachment doesn't exist");
-        if ($attachment->cipher_uuid !== $cipherId) {
-            throw ApiError::message("Attachment doesn't belong to cipher");
+        return Json::response(self::attachmentOfCipher($cipherId, $attachmentId)->toApiForDownload($headers->host));
+    }
+
+    /**
+     * GET /api/ciphers/{cipher_id}/attachment/{attachment_id}/admin: as above
+     * for the ciphers of an organization, 404 where the web vault falls back
+     * to the URL of the listing, which does not download. Members who can
+     * open the cipher themselves get the URL too.
+     */
+    public function getAttachmentAdmin(Headers $headers, Request $request, string $cipherId, string $attachmentId): Response
+    {
+        $cipherId = Uuid::parameter($request, $cipherId);
+        $attachmentId = Uuid::idParameter($request, $attachmentId);
+
+        $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
+        if ($cipher->organization_uuid === null) {
+            throw ApiError::message('Cipher is not owned by an organization', 404);
+        }
+        // Owners and admins reach every cipher of their organization this way.
+        if (! $cipher->isAccessibleToUser($headers->user->uuid)) {
+            throw ApiError::message('Cipher is not accessible', 404);
         }
 
-        return Json::response($attachment->toApi($headers->host));
+        return Json::response(self::attachmentOfCipher($cipherId, $attachmentId)->toApiForDownload($headers->host));
+    }
+
+    /**
+     * @throws ApiError
+     */
+    public static function attachmentOfCipher(string $cipherId, string $attachmentId): Attachment
+    {
+        $attachment = Attachment::findById($attachmentId) ?? throw ApiError::message("Attachment doesn't exist");
+
+        return $attachment->cipher_uuid === $cipherId ? $attachment : throw ApiError::message("Attachment doesn't belong to cipher");
     }
 
     /**
@@ -643,10 +674,10 @@ final readonly class CiphersController
         $ids = $body->stringList('ids');
         $userUuid = $headers->user->uuid;
         ItemLimits::checkBulk(count($ids), 'move');
-        foreach ($ids as $id) {
-            if (! Uuid::isValid($id)) {
-                throw ApiError::message('Invalid cipher ID provided');
-            }
+
+        // Unlike path parameters, ids in the body are not checked before they reach the query.
+        if (! array_all($ids, Uuid::isValid(...))) {
+            throw ApiError::message('Invalid cipher ID provided');
         }
 
         if ($folderId !== null && Folder::findByUuidAndUser($folderId, $userUuid) === null) {
@@ -836,7 +867,29 @@ final readonly class CiphersController
     public function updateCipherFromData(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType, ?array $sharedToCollections = null): void
     {
         $this->enforcePersonalOwnershipPolicy($data, $headers);
+        $this->saveCipherData($cipher, $data, $headers, $updateType, $sharedToCollections);
+    }
 
+    /**
+     * ciphers::rotate_cipher_data: like upstream, the personal ownership
+     * policy does not stop a key rotation. No sync notifications either, as
+     * the other sessions still hold the old user key.
+     *
+     * @throws ApiError
+     */
+    public function rotateCipherData(Cipher $cipher, CipherData $data, Headers $headers): void
+    {
+        $this->saveCipherData($cipher, $data, $headers, UpdateType::None, null);
+    }
+
+    /**
+     * ciphers::validate_cipher_update: the checks of saving a cipher, also
+     * for callers that make them before anything is written.
+     *
+     * @throws ApiError
+     */
+    public function validateCipherUpdate(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType): void
+    {
         // A client must not overwrite a newer version with its stale copy.
         if ($updateType !== UpdateType::None && $data->lastKnownRevisionDate !== null) {
             $known = Dates::parseNaive($data->lastKnownRevisionDate);
@@ -850,13 +903,30 @@ final readonly class CiphersController
             }
         }
 
-        if ($cipher->organization_uuid !== null && $cipher->organization_uuid !== $data->organizationId) {
-            throw ApiError::message('Organization mismatch. Please resync the client before updating the cipher');
-        }
-
         $maxNoteSize = $this->config->int('_max_note_size');
         if ($data->notes !== null && strlen($data->notes) > $maxNoteSize) {
             throw ApiError::message("The field Notes exceeds the maximum encrypted value length of {$maxNoteSize} characters.");
+        }
+
+        if ($data->folderId !== null && Folder::findByUuidAndUser($data->folderId, $headers->user->uuid) === null) {
+            throw ApiError::message('Invalid folder', logMessage: 'Folder does not exist or belongs to another user');
+        }
+    }
+
+    /**
+     * ciphers::save_cipher_data
+     *
+     * @param  list<string>|null  $sharedToCollections
+     *
+     * @throws ApiError
+     */
+    private function saveCipherData(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType, ?array $sharedToCollections): void
+    {
+        $data->validate();
+        $this->validateCipherUpdate($cipher, $data, $headers, $updateType);
+
+        if ($cipher->organization_uuid !== null && $cipher->organization_uuid !== $data->organizationId) {
+            throw ApiError::message('Organization mismatch. Please resync the client before updating the cipher');
         }
 
         // A personal cipher moving into an organization.
@@ -874,10 +944,6 @@ final readonly class CiphersController
             }
         } else {
             $cipher->user_uuid = $headers->user->uuid;
-        }
-
-        if ($data->folderId !== null && Folder::findByUuidAndUser($data->folderId, $headers->user->uuid) === null) {
-            throw ApiError::message('Invalid folder', logMessage: 'Folder does not exist or belongs to another user');
         }
 
         // Rotating keys renames attachments and gives them new keys.
@@ -900,26 +966,7 @@ final readonly class CiphersController
             $saved->save();
         }
 
-        $typeKey = Cipher::TYPE_KEYS[$data->type] ?? throw ApiError::message('Invalid type');
-        if (! array_key_exists($typeKey, $data->typeData)) {
-            throw ApiError::message('Data missing');
-        }
-        $typeData = $data->typeData[$typeKey];
-        // Javascript clients add a 'response' key that has no place in the stored data.
-        if (is_array($typeData) && ! array_is_list($typeData)) {
-            unset($typeData['response']);
-            if (is_array($typeData['uris'] ?? null) && array_is_list($typeData['uris'])) {
-                $typeData['uris'] = self::withoutResponse($typeData['uris']);
-            }
-        }
-
-        $cipher->key = $data->key;
-        $cipher->name = $data->name;
-        $cipher->notes = $data->notes;
-        $cipher->fields = $data->fields === null ? null : self::storedJson(self::withoutResponse($data->fields));
-        $cipher->data = self::storedJson($typeData);
-        $cipher->password_history = $data->passwordHistory === null ? null : self::storedJson($data->passwordHistory);
-        $cipher->reprompt = in_array($data->reprompt, [0, 1], true) ? $data->reprompt : null;
+        self::setCipherContent($cipher, $data);
 
         $cipher->save();
         $cipher->moveToFolder($data->folderId, $headers->user->uuid);
@@ -948,6 +995,44 @@ final readonly class CiphersController
             }
             $this->nt->sendCipherUpdate($updateType, $cipher, $cipher->updateUsersRevision(), $headers->device, $sharedToCollections);
         }
+    }
+
+    /**
+     * ciphers::set_cipher_content: the cipher's own content, which has passed
+     * CipherData::validate().
+     *
+     * @throws ApiError
+     */
+    private static function setCipherContent(Cipher $cipher, CipherData $data): void
+    {
+        $typeKey = Cipher::TYPE_KEYS[$data->type] ?? throw ApiError::message('Invalid type');
+
+        if ($data->data !== null && $data->isBlob()) {
+            // A blob holds everything, the name included; that column cannot be null.
+            $cipher->name = '';
+            $cipher->notes = null;
+            $cipher->fields = null;
+            $cipher->password_history = null;
+            $cipher->data = $data->data;
+        } else {
+            $typeData = $data->typeData[$typeKey] ?? throw ApiError::message('Data missing');
+            // Javascript clients add a 'response' key that has no place in the stored data.
+            if (is_array($typeData) && ! array_is_list($typeData)) {
+                unset($typeData['response']);
+                if (is_array($typeData['uris'] ?? null) && array_is_list($typeData['uris'])) {
+                    $typeData['uris'] = self::withoutResponse($typeData['uris']);
+                }
+            }
+
+            $cipher->name = (string) $data->name;
+            $cipher->notes = $data->notes;
+            $cipher->fields = $data->fields === null ? null : self::storedJson(self::withoutResponse($data->fields));
+            $cipher->password_history = $data->passwordHistory === null ? null : self::storedJson($data->passwordHistory);
+            $cipher->data = self::storedJson($typeData);
+        }
+
+        $cipher->key = $data->key;
+        $cipher->reprompt = in_array($data->reprompt, [0, 1], true) ? $data->reprompt : null;
     }
 
     /**
@@ -1060,7 +1145,7 @@ final readonly class CiphersController
     }
 
     /**
-     * Cipher::validate_cipher_data: the import's notes and password histories.
+     * Cipher::validate_cipher_data: every item of an import or a key rotation.
      *
      * @param  list<CipherData>  $ciphers
      *
@@ -1073,6 +1158,16 @@ final readonly class CiphersController
         foreach ($ciphers as $index => $cipher) {
             if ($cipher->notes !== null && strlen($cipher->notes) > $maxNoteSize) {
                 $errors["Ciphers[{$index}].Notes"] = ["The field Notes exceeds the maximum encrypted value length of {$maxNoteSize} characters."];
+            }
+
+            $isBlob = $cipher->isBlob();
+            $contentError = $cipher->contentError($isBlob);
+            if ($contentError !== null) {
+                $errors["Ciphers[{$index}].{$contentError[0]}"] = [$contentError[1]];
+            }
+            $typeError = $cipher->typeDataError($isBlob);
+            if ($typeError !== null) {
+                $errors["Ciphers[{$index}].Type"] = [$typeError];
             }
 
             // Upstream files this one under Notes too.

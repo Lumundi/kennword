@@ -7,6 +7,7 @@ use App\Http\ApiError;
 use App\Http\Json;
 use App\Support\Random;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\JoinClause;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +27,7 @@ use Illuminate\Support\Facades\DB;
  * @property ?string $reset_password_key
  * @property ?string $external_id
  * @property ?string $invited_by_email
+ * @property ?string $v2_upgrade_token For the organization to get from the recovery key, which wraps the V1 user key, to the V2 one
  */
 final class Membership extends Model
 {
@@ -44,6 +46,11 @@ final class Membership extends Model
     public const int TYPE_USER = 2;
 
     public const int TYPE_MANAGER = 3;
+
+    /**
+     * The most account recovery V2 upgrades one request reads or writes.
+     */
+    public const int MAX_V2_UPGRADES = 100;
 
     /**
      * Revoking lowers the status by this much, restoring raises it again.
@@ -81,6 +88,7 @@ final class Membership extends Model
             'atype' => self::TYPE_USER,
             'reset_password_key' => null,
             'external_id' => null,
+            'v2_upgrade_token' => null,
         ]);
     }
 
@@ -214,6 +222,7 @@ final class Membership extends Model
             'useApi' => true,
             'selfHost' => true,
             'hasPublicAndPrivateKeys' => $org->private_key !== null && $org->public_key !== null,
+            'organizationKeyId' => $org->key_id,
             'resetPasswordEnrolled' => $this->reset_password_key !== null,
             'useResetPassword' => $config->mailEnabled(),
             'ssoBound' => false,
@@ -553,6 +562,74 @@ final class Membership extends Model
             ->where(static fn ($query) => $query->whereIn('atype', [self::TYPE_OWNER, self::TYPE_ADMIN])
                 ->orWhere(static fn ($query) => $query->where('atype', self::TYPE_MANAGER)->where('access_all', true)))
             ->get();
+    }
+
+    /**
+     * Membership::find_pending_v2_upgrades: the next page of members whose
+     * account recovery key still wraps their V1 user key. Re-wrapping it
+     * needs the id of their V2 key, and only an owner sees owners.
+     *
+     * @return list<array{memberId: string, userKeyId: string, accountRecoveryKey: string, v2UpgradeToken: string}>
+     */
+    public static function findPendingV2Upgrades(string $orgUuid, bool $includeOwners, ?string $after): array
+    {
+        $accepted = [self::STATUS_ACCEPTED, self::STATUS_CONFIRMED];
+        $query = DB::table('users_organizations')
+            ->join('users', 'users.uuid', '=', 'users_organizations.user_uuid')
+            ->where('users_organizations.org_uuid', $orgUuid)
+            ->whereIn('users_organizations.status', [...$accepted, ...array_map(static fn (int $status): int => $status - self::ACTIVATE_REVOKE_DIFF, $accepted)])
+            ->whereNotNull('users_organizations.v2_upgrade_token')
+            ->whereNotNull('users_organizations.reset_password_key')
+            ->whereNotNull('users.key_id')
+            ->orderBy('users_organizations.uuid')
+            ->limit(self::MAX_V2_UPGRADES)
+            ->select('users_organizations.uuid', 'users.key_id', 'users_organizations.reset_password_key', 'users_organizations.v2_upgrade_token');
+        if (! $includeOwners) {
+            $query->where('users_organizations.atype', '!=', self::TYPE_OWNER);
+        }
+        if ($after !== null) {
+            $query->where('users_organizations.uuid', '>', $after);
+        }
+
+        try {
+            $rows = $query->get();
+        } catch (QueryException) {
+            // Like upstream's unwrap_or_default().
+            return [];
+        }
+        $pending = [];
+        foreach ($rows as $row) {
+            if (is_string($row->uuid) && is_string($row->key_id) && is_string($row->reset_password_key) && is_string($row->v2_upgrade_token)) {
+                $pending[] = ['memberId' => $row->uuid, 'userKeyId' => $row->key_id, 'accountRecoveryKey' => $row->reset_password_key, 'v2UpgradeToken' => $row->v2_upgrade_token];
+            }
+        }
+
+        return $pending;
+    }
+
+    /**
+     * Membership::apply_v2_upgrade: replaces the account recovery key, or
+     * unenrolls the member without one, and uses up the upgrade token. Only
+     * while nothing changed since the admin read the membership; returns
+     * whether it applied. The caller updates the user's revision.
+     *
+     * @throws ApiError
+     */
+    public function applyV2Upgrade(bool $includeOwners, string $userKeyId, ?string $accountRecoveryKey): bool
+    {
+        $query = self::query()->where('uuid', $this->uuid)
+            ->whereNotNull('v2_upgrade_token')
+            ->whereNotNull('reset_password_key')
+            ->whereExists(fn (QueryBuilder $users) => $users->selectRaw('1')->from('users')->where('uuid', $this->user_uuid)->where('key_id', $userKeyId));
+        if (! $includeOwners) {
+            $query->where('atype', '!=', self::TYPE_OWNER);
+        }
+
+        try {
+            return $query->update(['reset_password_key' => $accountRecoveryKey, 'v2_upgrade_token' => null]) > 0;
+        } catch (QueryException) {
+            throw ApiError::message('Error saving membership');
+        }
     }
 
     public static function countConfirmedByOrgAndType(string $orgUuid, int $type): int

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Http\ApiError;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
 use Illuminate\Database\QueryException;
+use RuntimeException;
 
 /**
  * A row of one of Vaultwarden's tables. Keys are UUID strings, timestamps are
@@ -33,7 +34,7 @@ abstract class Model extends EloquentModel
     {
         for ($attempt = 1; ; $attempt++) {
             try {
-                static::query()->upsert([$this->rowForSaving()], $uniqueBy, array_keys($this->getAttributes()));
+                static::query()->upsert([$this->rowForSaving()], $uniqueBy, array_values(array_diff(array_keys($this->getAttributes()), $this->insertOnlyColumns())));
 
                 break;
             } catch (QueryException) {
@@ -83,6 +84,33 @@ abstract class Model extends EloquentModel
     }
 
     /**
+     * Columns that saving an existing row leaves alone (`#[diesel(skip_update)]`).
+     *
+     * @return list<string>
+     */
+    protected function insertOnlyColumns(): array
+    {
+        return [];
+    }
+
+    /**
+     * Bytes as a stream, which is bound as a LOB.
+     *
+     * @return resource
+     */
+    protected static function binaryStream(string $value): mixed
+    {
+        $stream = fopen('php://memory', 'r+b');
+        if ($stream === false) {
+            throw new RuntimeException('Cannot open a memory stream.');
+        }
+        fwrite($stream, $value);
+        rewind($stream);
+
+        return $stream;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function rowForSaving(): array
@@ -91,12 +119,7 @@ abstract class Model extends EloquentModel
         foreach ($this->binaryColumns() as $column) {
             $value = $this->getAttribute($column);
             if (is_string($value)) {
-                $stream = fopen('php://memory', 'r+b');
-                if ($stream !== false) {
-                    fwrite($stream, $value);
-                    rewind($stream);
-                    $row[$column] = $stream;
-                }
+                $row[$column] = self::binaryStream($value);
             }
         }
 

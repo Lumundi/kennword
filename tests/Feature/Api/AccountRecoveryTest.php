@@ -74,6 +74,7 @@ class AccountRecoveryTest extends TestCase
         $this->get("/api/organizations/{$org}/users/{$memberId}/reset-password-details", $this->owner)->assertStatus(200)->assertExactJson([
             'encryptedPrivateKey' => null, 'kdf' => 0, 'kdfIterations' => 600000, 'kdfMemory' => null, 'kdfParallelism' => null,
             'masterPasswordSalt' => 'member@example.com', 'object' => 'organizationUserResetPasswordDetails', 'organizationUserId' => $memberId, 'resetPasswordKey' => '4.reset',
+            'v2UpgradeToken' => null,
         ]);
         $this->get("/api/organizations/{$org}/users/".Random::uuid().'/reset-password-details', $this->owner)
             ->assertStatus(400)->assertJsonPath('message', "User to reset isn't member of required organization");

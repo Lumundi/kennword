@@ -105,7 +105,9 @@ class CipherTest extends TestCase
     public function test_invalid_ciphers(): void
     {
         $this->postJson('/api/ciphers', [...$this->cipher(1, '2.x'), 'encryptedFor' => Random::uuid(), 'login' => (object) []], $this->auth)
-            ->assertStatus(422)->assertJsonPath('message', 'Invalid user cipher');
+            ->assertStatus(400)->assertJsonPath('message', 'Cipher was not encrypted for the current user. Please try again.');
+        $this->postJson('/api/ciphers', [...$this->cipher(1, ' '), 'login' => (object) []], $this->auth)
+            ->assertStatus(400)->assertJsonPath('message', 'The Name field is required.');
         $this->postJson('/api/ciphers', [...$this->cipher(9, '2.x'), 'login' => (object) []], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'Invalid type');
         $this->postJson('/api/ciphers', $this->cipher(1, '2.x'), $this->auth)
@@ -115,6 +117,60 @@ class CipherTest extends TestCase
         $this->postJson('/api/ciphers', [...$this->cipher(1, '2.x'), 'login' => (object) [], 'folderId' => Random::uuid()], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'Invalid folder');
         $this->assertSame(0, Cipher::query()->count());
+    }
+
+    public function test_blob_encrypted_ciphers(): void
+    {
+        $blob = '{"format_version":1,"sealed":"abc"}';
+        $id = $this->postJson('/api/ciphers', ['type' => 1, 'data' => $blob, 'key' => '7.key', 'name' => 'ignored', 'notes' => 'ignored', 'fields' => []], $this->auth)
+            ->assertStatus(200)
+            ->assertJsonPath('data', $blob)->assertJsonPath('key', '7.key')->assertJsonPath('name', null)->assertJsonPath('login', null)
+            ->assertJsonPath('notes', null)->assertJsonPath('fields', null)->assertJsonPath('passwordHistory', null)
+            ->json('id');
+        $this->assertIsString($id);
+        $stored = Cipher::findByUuid($id);
+        $this->assertSame([$blob, '', null], [$stored?->data, $stored?->name, $stored?->fields]);
+        $this->get('/api/sync', $this->auth)->assertJsonPath('ciphers.0.data', $blob);
+
+        // Back to the older format, whose answers have no data.
+        $this->putJson("/api/ciphers/{$id}", [...$this->cipher(1, '2.legacy'), 'login' => (object) [], 'data' => '{"username":"x"}'], $this->auth)
+            ->assertStatus(200)->assertJsonPath('name', '2.legacy')->assertJsonMissingPath('data');
+
+        $this->postJson('/api/ciphers', ['type' => 1, 'data' => '{"no":"version"}'], $this->auth)->assertStatus(400)->assertJsonPath('message', 'The Name field is required.');
+        $this->postJson('/api/ciphers', ['type' => 9, 'data' => $blob], $this->auth)->assertStatus(400)->assertJsonPath('message', 'Invalid type');
+        $large = '{"format_version":1,"sealed":"'.str_repeat('x', 500_000).'"}';
+        $this->postJson('/api/ciphers', ['type' => 1, 'data' => $large], $this->auth)
+            ->assertStatus(400)->assertJsonPath('message', 'The field Data must be a string with a maximum length of 500000.');
+        $this->postJson('/api/ciphers/import', ['folders' => [], 'folderRelationships' => [], 'ciphers' => [['type' => 1, 'data' => $blob], ['type' => 1, 'data' => $large]]], $this->auth)
+            ->assertStatus(400)->assertJsonPath('validationErrors', ['Ciphers[1].Data' => ['The field Data must be a string with a maximum length of 500000.']]);
+        $this->assertSame(1, Cipher::query()->count());
+    }
+
+    public function test_ciphers_must_be_encrypted_with_the_current_user_key(): void
+    {
+        $this->user->key_id = str_repeat('a', 32);
+        $this->user->save();
+        $note = [...$this->cipher(2, '2.note'), 'secureNote' => ['type' => 0]];
+        $stale = [...$note, 'encryptedByKeyId' => str_repeat('b', 32)];
+        $message = 'Cipher was not encrypted with the current user key. Please try again.';
+
+        $this->postJson('/api/ciphers', $stale, $this->auth)->assertStatus(400)->assertJsonPath('message', $message);
+        $this->postJson('/api/ciphers/create', ['cipher' => $stale, 'collectionIds' => []], $this->auth)->assertStatus(400)->assertJsonPath('message', $message);
+        $this->postJson('/api/ciphers', [...$note, 'encryptedByKeyId' => 'short'], $this->auth)->assertStatus(422);
+        $id = $this->postJson('/api/ciphers', [...$note, 'encryptedFor' => null, 'encryptedByKeyId' => str_repeat('a', 32)], $this->auth)->assertStatus(200)->json('id');
+        $this->assertIsString($id);
+        $this->putJson("/api/ciphers/{$id}", $stale, $this->auth)->assertStatus(400)->assertJsonPath('message', $message);
+        // Whatever organization the request names.
+        $this->putJson("/api/ciphers/{$id}", [...$stale, 'organizationId' => Random::uuid()], $this->auth)->assertStatus(400)->assertJsonPath('message', $message);
+    }
+
+    public function test_ids_to_move_must_be_uuids(): void
+    {
+        $id = $this->create('2.personal');
+        foreach (['nope', "a\0b"] as $bad) {
+            $this->postJson('/api/ciphers/move', ['ids' => [$id, $bad], 'folderId' => Random::uuid()], $this->auth)
+                ->assertStatus(400)->assertJsonPath('message', 'Invalid cipher ID provided');
+        }
     }
 
     #[Parity('config:INCREASE_NOTE_SIZE_LIMIT')]
@@ -304,7 +360,7 @@ class CipherTest extends TestCase
         $this->assertCount(2, Cipher::all());
 
         $this->postJson('/api/ciphers/create', ['cipher' => [...$this->cipher(2, '2.x'), 'encryptedFor' => Random::uuid()], 'collectionIds' => []], $this->auth)
-            ->assertStatus(422)->assertJsonPath('message', 'Invalid user cipher');
+            ->assertStatus(400)->assertJsonPath('message', 'Cipher was not encrypted for the current user. Please try again.');
         $this->postJson('/api/ciphers/create', ['cipher' => $this->cipher(2, '2.x')], $this->auth)->assertStatus(422);
     }
 
@@ -346,7 +402,12 @@ class CipherTest extends TestCase
                 ->assertStatus(400)->assertJsonPath('message', 'You must select at least one collection.');
         }
         $this->putJson('/api/ciphers/share', ['ciphers' => [[...$cipher, 'id' => $id]], 'collectionIds' => [Random::uuid()]], $this->auth)
-            ->assertStatus(400)->assertJsonPath('message', 'Cipher OrganizationId is required.');
+            ->assertStatus(400)->assertJsonPath('message', 'All Ciphers must have an Id and OrganizationId.');
+        $share = [[...$cipher, 'id' => $id, 'organizationId' => Random::uuid()], [...$cipher, 'id' => $id, 'organizationId' => Random::uuid()]];
+        $this->putJson('/api/ciphers/share', ['ciphers' => $share, 'collectionIds' => [Random::uuid()]], $this->auth)
+            ->assertStatus(400)->assertJsonPath('message', 'All ciphers must be for the same organization.');
+        $this->putJson('/api/ciphers/share', ['ciphers' => [[...$share[0], 'encryptedFor' => Random::uuid()]], 'collectionIds' => [Random::uuid()]], $this->auth)
+            ->assertStatus(400)->assertJsonPath('message', 'Cipher was not encrypted for the current user. Please try again.');
         $this->assertSame('2.personal', Cipher::findByUuid($id)?->name);
     }
 
@@ -399,13 +460,17 @@ class CipherTest extends TestCase
         ], $response->json());
         $this->assertSame(0, Folder::query()->count());
 
-        // Items are saved one by one; an invalid one stops the rest.
+        // An invalid item stops all of them.
         $this->postJson('/api/ciphers/import', ['folders' => [], 'folderRelationships' => [], 'ciphers' => [
             [...$this->cipher(2, '2.a'), 'secureNote' => []],
             [...$this->cipher(9, '2.b'), 'secureNote' => []],
-            [...$this->cipher(2, '2.c'), 'secureNote' => []],
-        ]], $this->auth)->assertStatus(400)->assertJsonPath('message', 'Invalid type');
-        $this->assertSame(['2.a'], Cipher::query()->pluck('name')->all());
+            $this->cipher(2, ''),
+        ]], $this->auth)->assertStatus(400)->assertJsonPath('validationErrors', [
+            'Ciphers[1].Type' => ['Invalid type'],
+            'Ciphers[2].Name' => ['The Name field is required.'],
+            'Ciphers[2].Type' => ['Data missing'],
+        ]);
+        $this->assertSame(0, Cipher::query()->count());
 
         $this->postJson('/api/ciphers/import', ['folders' => [], 'ciphers' => []], $this->auth)->assertStatus(422);
         $this->postJson('/api/ciphers/import', ['folders' => [], 'folderRelationships' => [['key' => -1, 'value' => 0]], 'ciphers' => []], $this->auth)->assertStatus(422);
