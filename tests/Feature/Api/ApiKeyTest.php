@@ -15,9 +15,9 @@ use App\Models\User;
 use App\Support\Random;
 use DateTimeImmutable;
 use DateTimeZone;
-use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
+use Symfony\Component\HttpFoundation\Response;
 use Tests\Concerns\UsesVaultwardenDatabase;
 use Tests\TestCase;
 

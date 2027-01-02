@@ -6,6 +6,8 @@ use App\Config\Config;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Routing\Router;
 use Illuminate\Testing\PendingCommand;
+use Illuminate\Testing\TestResponse;
+use Symfony\Component\HttpFoundation\Response;
 
 abstract class TestCase extends BaseTestCase
 {
@@ -44,6 +46,27 @@ abstract class TestCase extends BaseTestCase
         foreach ($this->app->make(Router::class)->getRoutes()->getRoutes() as $route) {
             $route->flushController();
         }
+    }
+
+    /**
+     * Logins carry the client's version, as Vaultwarden requires; an empty header leaves it out.
+     *
+     * @param  string  $method
+     * @param  string  $uri
+     * @param  array<array-key, mixed>  $parameters
+     * @param  array<array-key, mixed>  $cookies
+     * @param  array<array-key, mixed>  $files
+     * @param  array<array-key, mixed>  $server
+     * @param  string|null  $content
+     * @return TestResponse<Response>
+     */
+    public function call($method, $uri, $parameters = [], $cookies = [], $files = [], $server = [], $content = null): TestResponse
+    {
+        if (str_contains($uri, '/identity/connect/token')) {
+            $server += ['HTTP_BITWARDEN_CLIENT_VERSION' => '2026.11.0'];
+        }
+
+        return parent::call($method, $uri, $parameters, $cookies, $files, $server, $content);
     }
 
     /**

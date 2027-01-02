@@ -50,6 +50,10 @@ use Illuminate\Support\Facades\DB;
  * @property ?string $avatar_color
  * @property ?string $external_id
  * @property ?string $key_id
+ * @property ?string $signed_public_key
+ * @property ?string $security_state
+ * @property ?int $security_version
+ * @property ?string $v2_upgrade_token
  */
 final class User extends Model
 {
@@ -72,6 +76,7 @@ final class User extends Model
     {
         return [
             'enabled' => 'boolean',
+            'security_version' => 'integer',
             'created_at' => NaiveDateTime::class,
             'updated_at' => NaiveDateTime::class,
             'verified_at' => NaiveDateTime::class,
@@ -128,6 +133,10 @@ final class User extends Model
             'client_kdf_parallelism' => null,
             'external_id' => null,
             'key_id' => null,
+            'signed_public_key' => null,
+            'security_state' => null,
+            'security_version' => null,
+            'v2_upgrade_token' => null,
         ]);
     }
 
@@ -393,6 +402,14 @@ final class User extends Model
         $identifiers = SsoUser::identifiers();
 
         return array_values(self::query()->get()->map(static fn (self $user): array => [$user, $identifiers[$user->uuid] ?? null])->all());
+    }
+
+    /**
+     * User::has_v2_encryption: a private key wrapped as CoseEncrypt0B64 (type 7) and security version 2.
+     */
+    public function hasV2Encryption(): bool
+    {
+        return $this->security_version === 2 && preg_match('/^\+?0*7\./', (string) $this->private_key) === 1;
     }
 
     /**

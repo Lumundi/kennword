@@ -66,9 +66,9 @@ final class ApiError extends RuntimeException
     /**
      * err_json!(value, log message): the value itself, for 2FA and similar responses.
      */
-    public static function json(mixed $body, string $logMessage, int $status = 400): self
+    public static function json(mixed $body, string $logMessage, int $status = 400, ?int $event = null): self
     {
-        return new self($logMessage, $status, 'json', $body);
+        return new self($logMessage, $status, 'json', $body, event: $event);
     }
 
     public function withStatus(int $status): self

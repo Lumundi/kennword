@@ -40,4 +40,14 @@ final readonly class ClientVersion
     {
         return $this->preRelease === null && [$this->major, $this->minor, $this->patch] >= [$major, $minor, $patch];
     }
+
+    /**
+     * The order of semver, in which a pre-release comes before its version.
+     */
+    public function isBelow(int $major, int $minor, int $patch): bool
+    {
+        $order = [$this->major, $this->minor, $this->patch] <=> [$major, $minor, $patch];
+
+        return $order < 0 || ($order === 0 && $this->preRelease !== null);
+    }
 }

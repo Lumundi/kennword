@@ -221,6 +221,10 @@ abstract class DifferentialTestCase extends TestCase
      */
     public static function send(string $baseUrl, string $method, string $path, array $headers = [], ?string $body = null): Exchange
     {
+        if (str_contains($path, '/identity/connect/token')) {
+            // Every login needs it; an empty one counts as missing.
+            $headers += ['Bitwarden-Client-Version' => '2026.11.0'];
+        }
         self::$client ??= new Client(['http_errors' => false, 'allow_redirects' => false, 'timeout' => 30]);
 
         $response = self::$client->request($method, rtrim($baseUrl, '/').$path, ['headers' => $headers, 'body' => $body]);

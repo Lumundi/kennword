@@ -44,10 +44,23 @@
         "20250109172300",
         "20250820120000",
         "20260309005927",
+        "20260329120000",
         "20260425120000",
         "20260505120000",
+        "20260618120000",
         "20260902120000",
-        "20261007120000"
+        "20260923120000",
+        "20261007120000",
+        "20261008120000",
+        "20261009120000",
+        "20261010120000",
+        "20261102120000",
+        "20261104120000",
+        "20261114120000",
+        "20261115120000",
+        "20261124120000",
+        "20261130120000",
+        "20261208120000"
     ],
     "tables": {
         "__diesel_schema_migrations": {
@@ -571,9 +584,32 @@
                     "nullable": true,
                     "default": null,
                     "auto_increment": false
+                },
+                {
+                    "name": "default_user_uuid",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "default_user_collection_email",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
                 }
             ],
             "indexes": [
+                {
+                    "name": "collections_default_user_uuid",
+                    "columns": [
+                        "org_uuid",
+                        "default_user_uuid"
+                    ],
+                    "unique": true,
+                    "primary": false
+                },
                 {
                     "name": "collections_pkey",
                     "columns": [
@@ -741,6 +777,27 @@
                 },
                 {
                     "name": "push_uuid",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "encrypted_private_key",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "encrypted_public_key",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "encrypted_user_key",
                     "type": "text",
                     "nullable": true,
                     "default": null,
@@ -1006,6 +1063,13 @@
                 },
                 {
                     "name": "provider_org_uuid",
+                    "type": "character(36)",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "send_uuid",
                     "type": "character(36)",
                     "nullable": true,
                     "default": null,
@@ -1530,6 +1594,13 @@
                     "nullable": true,
                     "default": null,
                     "auto_increment": false
+                },
+                {
+                    "name": "key_id",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
                 }
             ],
             "indexes": [
@@ -1556,14 +1627,7 @@
                 {
                     "name": "user_uuid",
                     "type": "character(36)",
-                    "nullable": true,
-                    "default": null,
-                    "auto_increment": false
-                },
-                {
-                    "name": "organization_uuid",
-                    "type": "character(36)",
-                    "nullable": true,
+                    "nullable": false,
                     "default": null,
                     "auto_increment": false
                 },
@@ -1675,6 +1739,20 @@
                 {
                     "name": "hide_email",
                     "type": "boolean",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "auth_type",
+                    "type": "integer",
+                    "nullable": false,
+                    "default": "2",
+                    "auto_increment": false
+                },
+                {
+                    "name": "emails",
+                    "type": "text",
                     "nullable": true,
                     "default": null,
                     "auto_increment": false
@@ -1692,18 +1770,6 @@
             ],
             "foreign_keys": [
                 {
-                    "name": "sends_organization_uuid_fkey",
-                    "columns": [
-                        "organization_uuid"
-                    ],
-                    "foreign_table": "organizations",
-                    "foreign_columns": [
-                        "uuid"
-                    ],
-                    "on_update": "no action",
-                    "on_delete": "no action"
-                },
-                {
                     "name": "sends_user_uuid_fkey",
                     "columns": [
                         "user_uuid"
@@ -1714,6 +1780,77 @@
                     ],
                     "on_update": "no action",
                     "on_delete": "no action"
+                }
+            ]
+        },
+        "sends_otp": {
+            "columns": [
+                {
+                    "name": "send_uuid",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "email",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "code",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "creation_date",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "revision_date",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "expiration_date",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                }
+            ],
+            "indexes": [
+                {
+                    "name": "sends_otp_pkey",
+                    "columns": [
+                        "send_uuid",
+                        "email"
+                    ],
+                    "unique": true,
+                    "primary": true
+                }
+            ],
+            "foreign_keys": [
+                {
+                    "name": "sends_otp_send_uuid_fkey",
+                    "columns": [
+                        "send_uuid"
+                    ],
+                    "foreign_table": "sends",
+                    "foreign_columns": [
+                        "uuid"
+                    ],
+                    "on_update": "cascade",
+                    "on_delete": "cascade"
                 }
             ]
         },
@@ -2052,6 +2189,91 @@
                 }
             ]
         },
+        "user_signature_key_pairs": {
+            "columns": [
+                {
+                    "name": "uuid",
+                    "type": "character(36)",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "user_uuid",
+                    "type": "character(36)",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "signature_algorithm",
+                    "type": "integer",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "signing_key",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "verifying_key",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "created_at",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "updated_at",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                }
+            ],
+            "indexes": [
+                {
+                    "name": "user_signature_key_pairs_pkey",
+                    "columns": [
+                        "uuid"
+                    ],
+                    "unique": true,
+                    "primary": true
+                },
+                {
+                    "name": "user_signature_key_pairs_user_uuid_key",
+                    "columns": [
+                        "user_uuid"
+                    ],
+                    "unique": true,
+                    "primary": false
+                }
+            ],
+            "foreign_keys": [
+                {
+                    "name": "user_signature_key_pairs_user_uuid_fkey",
+                    "columns": [
+                        "user_uuid"
+                    ],
+                    "foreign_table": "users",
+                    "foreign_columns": [
+                        "uuid"
+                    ],
+                    "on_update": "no action",
+                    "on_delete": "cascade"
+                }
+            ]
+        },
         "users": {
             "columns": [
                 {
@@ -2277,6 +2499,34 @@
                     "nullable": true,
                     "default": null,
                     "auto_increment": false
+                },
+                {
+                    "name": "signed_public_key",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "security_state",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "security_version",
+                    "type": "integer",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "v2_upgrade_token",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
                 }
             ],
             "indexes": [
@@ -2446,6 +2696,83 @@
                     "nullable": true,
                     "default": null,
                     "auto_increment": false
+                },
+                {
+                    "name": "manage_users",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "manage_groups",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "manage_policies",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "create_new_collections",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "edit_any_collection",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "delete_any_collection",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "access_event_logs",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "access_import_export",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "access_reports",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
+                },
+                {
+                    "name": "v2_upgrade_token",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "manage_reset_password",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": "false",
+                    "auto_increment": false
                 }
             ],
             "indexes": [
@@ -2491,6 +2818,127 @@
                     ],
                     "on_update": "no action",
                     "on_delete": "no action"
+                }
+            ]
+        },
+        "webauthn_credentials": {
+            "columns": [
+                {
+                    "name": "uuid",
+                    "type": "character(36)",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "user_uuid",
+                    "type": "character(36)",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "name",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "credential_id",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "credential",
+                    "type": "text",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "supports_prf",
+                    "type": "boolean",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "encrypted_user_key",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "encrypted_public_key",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "encrypted_private_key",
+                    "type": "text",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "last_challenge_issued_at",
+                    "type": "bigint",
+                    "nullable": true,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "created_at",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                },
+                {
+                    "name": "updated_at",
+                    "type": "timestamp without time zone",
+                    "nullable": false,
+                    "default": null,
+                    "auto_increment": false
+                }
+            ],
+            "indexes": [
+                {
+                    "name": "webauthn_credentials_pkey",
+                    "columns": [
+                        "uuid"
+                    ],
+                    "unique": true,
+                    "primary": true
+                },
+                {
+                    "name": "webauthn_credentials_user_uuid_credential_id_key",
+                    "columns": [
+                        "user_uuid",
+                        "credential_id"
+                    ],
+                    "unique": true,
+                    "primary": false
+                }
+            ],
+            "foreign_keys": [
+                {
+                    "name": "webauthn_credentials_user_uuid_fkey",
+                    "columns": [
+                        "user_uuid"
+                    ],
+                    "foreign_table": "users",
+                    "foreign_columns": [
+                        "uuid"
+                    ],
+                    "on_update": "no action",
+                    "on_delete": "cascade"
                 }
             ]
         }

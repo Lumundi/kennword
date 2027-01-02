@@ -6,6 +6,7 @@ use App\Auth\AccountBackoff;
 use App\Auth\AuthMethod;
 use App\Auth\AuthTokens;
 use App\Auth\ClientIp;
+use App\Auth\ClientVersion;
 use App\Auth\DuoOidc;
 use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
@@ -32,6 +33,7 @@ use App\Http\RocketCookie;
 use App\Mail\Mail;
 use App\Models\AuthRequest;
 use App\Models\Device;
+use App\Models\DeviceType;
 use App\Models\Event;
 use App\Models\Invitation;
 use App\Models\OrganizationApiKey;
@@ -479,6 +481,7 @@ final readonly class IdentityController
         if (! $user->enabled) {
             throw ApiError::message('This user has been disabled', logMessage: "IP: {$ip}. Username: {$logUsername}.", event: Event::USER_FAILED_LOG_IN);
         }
+        $this->checkClientVersion($user, $ip);
 
         if ($authRequest === null) {
             $this->accounts->kdfUpgrade($user, $password);
@@ -500,6 +503,36 @@ final readonly class IdentityController
         }
 
         return $this->authenticatedResponse($user, $loginDevice, AuthTokens::new($loginDevice, $user, AuthMethod::Password, $clientId, $this->jwt), $ip, $twofactorToken);
+    }
+
+    /**
+     * check_client_version: every login needs the Bitwarden-Client-Version
+     * header, and an account with V2 encryption a client that knows it.
+     * Called once the credentials are checked, so that nobody else learns
+     * which accounts those are.
+     *
+     * @throws ApiError
+     */
+    private function checkClientVersion(User $user, string $ip): void
+    {
+        $request = app(Request::class);
+        $version = ClientVersion::fromRequest($request);
+        $type = DeviceType::fromInt(CheckedInt::parseI32((string) $request->headers->get('Device-Type')) ?? 14);
+        $desktop = in_array($type, [DeviceType::WindowsDesktop, DeviceType::MacOsDesktop, DeviceType::LinuxDesktop, DeviceType::Uwp], true);
+
+        [$error, $description] = match (true) {
+            $version === null => ['version_header_missing', 'No client version header found, required to prevent encryption errors. '
+                .'Please confirm your client is supplying the header: "Bitwarden-Client-Version"'],
+            $user->hasV2Encryption() && $version->isBelow(2026, 10, $desktop ? 2 : 1) => ['invalid_client_version', 'Please update your app to continue using Bitwarden'],
+            default => [null, null],
+        };
+        if ($error !== null) {
+            throw ApiError::json(
+                Json::sorted(['error' => $error, 'error_description' => $description, 'ErrorModel' => ['Message' => $description, 'Object' => 'error']]),
+                "IP: {$ip}. Username: ".EscapeDebug::of($user->email).". {$error}",
+                event: Event::USER_FAILED_LOG_IN,
+            );
+        }
     }
 
     /**
@@ -586,15 +619,20 @@ final readonly class IdentityController
             }
 
             $user = User::new($infos->email, $infos->userName);
+            // Before saving, so that a client that cannot log in does not create the account.
+            $this->checkClientVersion($user, $ip);
             $user->verified_at = $now;
             $user->save();
             $ssoUser = null;
             $loginDevice = $this->getDevice($user, ...$device);
         } else {
             [$user, $ssoUser] = $userWithSso;
+            // Set here already, so that failed logins are logged too.
+            $userId = $user->uuid;
             if (! $user->enabled) {
                 throw ApiError::message('This user has been disabled', logMessage: "IP: {$ip}. Username: {$user->email}.", event: Event::USER_FAILED_LOG_IN);
             }
+            $this->checkClientVersion($user, $ip);
 
             $loginDevice = $this->getDevice($user, ...$device);
             $twofactorToken = $this->twofactorAuth($user, $loginDevice, $twoFactor, $clientId, $ip);
@@ -758,6 +796,7 @@ final readonly class IdentityController
         if (! $user->checkValidApiKey($clientSecret)) {
             throw ApiError::message('Incorrect client_secret', logMessage: "IP: {$ip}. Username: {$user->email}.", event: Event::USER_FAILED_LOG_IN);
         }
+        $this->checkClientVersion($user, $ip);
 
         $loginDevice = $this->getDevice($user, ...$device);
         $this->notifyNewDevice($user, $loginDevice, $ip);
