@@ -246,7 +246,7 @@ class WatchTest extends TestCase
         $this->assertContains('jsonwebtoken', $names);
 
         foreach ($names as $name) {
-            $this->assertContains(['handlebars-rust' => 'handlebars', 'grass' => 'grass_compiler'][$name] ?? $name, RustCrates::CRATES);
+            $this->assertContains(['handlebars-rust' => 'handlebars', 'sasso' => 'sasso-core'][$name] ?? $name, RustCrates::CRATES);
         }
     }
 

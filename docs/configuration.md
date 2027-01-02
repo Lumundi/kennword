@@ -84,10 +84,11 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
   is kept in Laravel's cache, shared by all PHP workers, for half of its lifetime. Every call to the
   relay goes out after the response, each with a timeout of ten seconds, so a relay that does not answer
   holds neither a login nor a request. Vaultwarden waits for device registrations and unregistrations
-  and fails the request when the relay refuses them; here such a failure is only logged.
+  and, except at a login, fails the request when the relay refuses them; here such a failure is only
+  logged.
 - **Rate limits** live in Laravel's cache (`storage/framework/cache`) instead of in memory, so all PHP
   workers share them. Vaultwarden keeps them per process. All addresses of an IPv6 /64 count as one, as in
-  Vaultwarden's `main` since 31b1abac; 1.37.5 counts each address on its own.
+  Vaultwarden's `main` since 31b1abac; 1.38.0 counts each address on its own.
 - **SMTP timeout.** `SMTP_TIMEOUT` is how long one wait for the server may take (connecting, a reply, a
   write). Sending one mail, from connecting to the end of the conversation, may take four times that
   in all (60 seconds with the default of 15); a server that answers a few bytes at a time would otherwise
@@ -100,7 +101,7 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
 - **Icon download limit.** The icon route needs no login and every download holds a PHP worker, so one
   address may start 60 downloads a minute (a burst of 60, then one more every second; a fixed limit, not a
   setting). Icons that are cached and failures that are remembered cost nothing. Over the limit the route
-  answers with the fallback icon, which clients may not cache, and downloads nothing. Vaultwarden has no such
+  answers with a 404 that clients may not cache, and downloads nothing. Vaultwarden has no such
   limit.
 - **Live notifications per account.** The daemon holds 800 connections in all; one account may hold 50,
   and past that its oldest connection makes way. Vaultwarden has no such limit.
@@ -121,24 +122,17 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
 - **Settings take effect at once.** Vaultwarden reads `config.json` when it starts and when its admin
   panel saves; PHP reads the configuration for every request. Setting or removing `ADMIN_TOKEN` in
   `config.json` therefore opens or closes the admin panel right away, where Vaultwarden needs a restart.
-- **The id of the user key.** Clients since 2026.10 record the id of the account's user key once
-  (`POST /api/accounts/key-management/user-key-id`) and send it with new items. Vaultwarden 1.37.5 keeps
-  it when the account key is rotated and then refuses the items encrypted by the new key ("Invalid key
-  cipher", reported as [dani-garcia/vaultwarden#7927](https://github.com/dani-garcia/vaultwarden/issues/7927)). Kennword, like Bitwarden's server, takes the id of the new key from the rotation
-  (`newUserKeyId`), and drops the old one when the request names none, as the web vault's does, so that
-  the clients record the new one. An account whose key Kennword rotated has no id or the new one,
-  which Vaultwarden reads like any other.
-- **Stricter checks.** A few checks and headers are stricter than Vaultwarden 1.37.5's:
-  - The share routes (`PUT /api/ciphers/{id}/share`, `PUT /api/ciphers/share`) only take the user's
-    own ciphers, as Bitwarden's server and Vaultwarden's `main` since 5ad0c6d4 do. This comes with
-    the next pin anyway.
-  - `POST /api/ciphers/bulk-collections` asks for what `PUT /api/ciphers/{id}/collections` asks for:
-    write access with visible passwords, or manage. Vaultwarden only asks for write access, so a
-    member whose passwords are hidden in one collection could add the item to another where they are
-    not. Items that fail the check are skipped, like Vaultwarden skips items without write access.
-  - A personal item that moves into an organization brings its attachments under
-    `ORG_ATTACHMENT_LIMIT`. The clients upload the attachments again while the item is still
-    personal, so Vaultwarden never checks the organization's limit.
+- **Key rotations are all or nothing.** Kennword saves a rotation of the account key in one database
+  transaction. Vaultwarden saves it step by step, so an error halfway leaves items encrypted by a key
+  that is stored nowhere.
+- **Event log.** With `ORG_EVENTS_ENABLED`, opening a Send is logged like in Vaultwarden: with the IP
+  address and device type of whoever opens it, in every organization its owner is a confirmed member of.
+  Recipients may be people without an account, so mention it in your privacy notice.
+- **Custom roles.** `EXPERIMENTAL_CUSTOM_ROLES` is off by default, as in Vaultwarden, which still changes
+  the rules. While it is off, members stored with a Custom role keep it, but its permissions grant nothing.
+- **Stricter checks.** A few checks and headers are stricter than Vaultwarden 1.38.0's:
+  - Where a Send controls policy names allowed domains, the recipients of a Send must be plain
+    addresses. Vaultwarden also takes an address with a display name (`Kim <kim@example.com>`).
   - The download link of a file Send stops working when the Send is disabled, expires or is due for
     deletion. Vaultwarden keeps it valid for its two minutes.
   - The live notifications hub (`/notifications/hub`) checks the access token like every other route
@@ -151,9 +145,9 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     second, so a token issued in the second of the rotation still works. Vaultwarden takes them
     until they expire, an hour after they were issued.
   - With `SSO_ENABLED` and `SSO_ONLY`, the personal API key (`client_credentials` with a `user.`
-    client ID, as `bw login --apikey` sends it) is refused like the master password, with
+    client ID, as `bw login --apikey` sends it) is refused like the master password and passkeys, with
     `SSO sign-in is required`. Organization API keys keep working. Vaultwarden refuses only the
-    master password.
+    master password and passkeys.
   - Failed checks count per account, from whatever address they come: the master password hash
     (the password login, `/api/two-factor/send-email-login` and every route that takes the hash or a
     mailed code as proof) and the codes typed at a two-factor login (authenticator app, email,
@@ -172,7 +166,7 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     Larger requests are refused with Bitwarden's messages, such as "You cannot import this much data at
     once." The limit of bulk actions also covers lists that Bitwarden's server takes at any length,
     as far as the web vault selects them: the items and collections of
-    `POST /api/ciphers/bulk-collections`, the collections that an item is created or shared into, the
+    `POST /api/ciphers/bulk-collections` and `bulk-shared-folders`, the collections that an item is created or shared into, the
     collections of a bulk delete or bulk access change (`You can only select up to 500 collections at
     a time.`), and the members of a bulk action on members: confirm, reinvite, revoke, restore, remove,
     and the public keys fetched before a confirmation (`You can only revoke up to 500 members at a
@@ -210,29 +204,18 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     globally reachable, which also takes in prefixes that clients anywhere connect from, such as 6to4
     (`2002::/16`), Teredo (`2001::/32`) and local-use NAT64 (`64:ff9b:1::/48`). Vaultwarden expects a
     reverse proxy in front that sets the header itself; in front of Kennword the web server is often the
-    only one and passes the client's own header on to PHP. A proxy at another address that is not global
+    only one and passes the client's own header on to PHP. A header that is ignored is logged as a
+    warning, at most once an hour. A proxy at another address that is not global
     (in the benchmarking range `198.18.0.0/15`, for example) must be listed.
-  - Mail takes lettre 0.11.24's checks of what the SMTP server sends, as Vaultwarden's `main` does since
-    4a0acc33: with `SMTP_SECURITY=starttls`, a session ends with `Unable to connect with STARTTLS: the
-    server sent unexpected data before the TLS handshake.` when anything follows the reply to `STARTTLS`
-    before the TLS handshake, and one reply may take 100,000 bytes. Vaultwarden 1.37.5 uses lettre
-    0.11.23. This comes with the next pin anyway.
-  - The SSO login matches the provider's identity (issuer and subject) exactly, byte for byte, and the
-    address it links an existing account by exactly apart from case. Vaultwarden compares in the
-    database, and MySQL and MariaDB compare with the column's collation, which by default ignores case
-    and accents; there a provider account whose subject differs from another user's only in that way, or
-    whose verified address differs only in accents, can be taken for that user's. A login whose identity
-    or address the collation still takes for another user's is refused (`Existing user with a similar
-    identity or email`, or `Existing SSO user with a similar identity` once it is linked) instead of
-    being linked or signed up. PostgreSQL and SQLite compare exactly anyway.
+  - The SSO login matches the provider's identity (issuer and subject) and the address it links an
+    existing account by itself as well, after the database: the identity byte for byte, the address
+    apart from case. The columns compare exactly on every database since a migration of Vaultwarden
+    1.38.0; a database whose columns were given another collation is covered by this check.
   - Below the admin panel's path no response carries CORS headers, so no other origin passes the
     preflight that the panel's JSON requests need. With SSO, the provider's origin (`SSO_AUTHORITY`) is
     allowed without `Access-Control-Allow-Credentials`: none of the login's steps sends a request with
-    credentials from the provider's pages. Vaultwarden allows that origin with credentials on every path,
-    the admin panel included, which matters when the provider runs on the same site as the vault.
-  - The SSO login checks the client's PKCE verifier against the stored challenge itself, also with
-    `SSO_PKCE=true`, where the verifier goes to the provider as well. Vaultwarden checks it only with
-    `SSO_PKCE=false` and otherwise relies on the provider, which may ignore PKCE.
+    credentials from the provider's pages. Vaultwarden allows that origin with credentials on every other path,
+    which matters when the provider runs on the same site as the vault.
   - Duo keys of a user's own (`PUT /api/two-factor/duo`) must name one of Duo's API hosts,
     `api-….duosecurity.com` or `api-….duofederal.com`, without port or path, as Bitwarden's server asks,
     or the host of `DUO_HOST`; others are refused with `Host is invalid.` before anything is sent to
@@ -240,33 +223,12 @@ The `config:` items in [PARITY.md](../PARITY.md) show the state of each setting 
     nor listed; an account whose only method it is answers like one whose methods the server cannot
     check, until the user or the admin panel removes it. The global keys of `DUO_HOST` are not checked.
     Vaultwarden takes any host.
-  - The policies an invitation shows before the invited person has an account
-    (`/api/organizations/{id}/policies/token`) are only those that are on, and only for a pending
-    invitation of the user the token names (otherwise `Organization not found`), as in Vaultwarden's
-    `main` since b12874bd. Vaultwarden 1.37.5 shows all of them to any invitation token of the
-    organization until it expires, also after the invitation was revoked.
-  - An account that an SSO identity is linked to cannot be registered (`Registration not allowed or
-    user already exists`), also while it has no master password yet, as in Vaultwarden's `main` since
-    edcbb6a2. Its owner sets the master password after logging in with SSO. Vaultwarden 1.37.5 lets
-    anyone with a verification token for the address register such an account and set its master
-    password.
-  - Changing a member's role in the admin panel also sets their access to all collections, as in
-    Vaultwarden 1.38.0: Owners and Admins get it, a Manager keeps it only if they were a Manager with
-    it before, Users never have it. An owner who is not confirmed can be changed even when no other
-    confirmed owner exists. Vaultwarden 1.37.5 only changes the role.
-  - Account recovery needs a member who accepted the invitation (`Organization user must accept the
-    invitation for password reset functionality`), a recovery asks for at least one action, and
-    `auto-enroll-status` answers only for the user's own organizations (404 otherwise), as in
-    Vaultwarden 1.38.0.
   - An address with a NUL byte matches no account, on every database, and an SSO login whose identity
     or address from the provider holds one is refused (`The identity or the email from the provider
     contains a NUL byte`). Vaultwarden finds no account for such an address on PostgreSQL, which
-    refuses the byte, but MySQL's and MariaDB's collations skip it, so that `ki\0m@example.com` is
-    taken for `kim@example.com` there, and on SQLite an SSO identity with the byte is signed up.
+    refuses the byte, but on SQLite an SSO identity with the byte is signed up.
   - The password hint (`POST /api/accounts/password-hint`) is mailed to the account's address as
-    stored. Vaultwarden mails it to the address in the request, which on MySQL and MariaDB may differ
-    from the account's: their collations ignore case and accents, so that `kim@exämple.com` finds the
-    account of `kim@example.com` and gets its hint.
+    stored. Vaultwarden mails it to the address in the request.
 - **Development routes.** Vaultwarden's debug builds serve static files from the source tree at
   `/vw_static/`; release builds do not, and neither does Kennword.
 - **Caches.** Do not cache Laravel's configuration or routes (see

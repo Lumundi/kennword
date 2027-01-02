@@ -58,8 +58,12 @@ Composer package `lumundi/kennword`.
   sendmail. Tests put `Tests\Fakes\MailTransportFake` in the container. Locally, Herd Pro's mail
   service catches SMTP on 127.0.0.1:2525 (`SMTP_SECURITY=off`).
 - Two-factor login: `App\Auth\Webauthn` ports webauthn-rs and keeps its stored formats;
-  `Tests\Support\SoftwareAuthenticator` answers WebAuthn ceremonies in tests. Outgoing requests
-  (Yubico, Duo, SSO) go through `App\Support\HttpClient`.
+  `Tests\Support\SoftwareAuthenticator` answers WebAuthn ceremonies in tests. `App\Auth\PasskeyLogin`
+  ports the login with passkey (webauthn_login.rs), `App\Auth\UserDecryption` the decryption options of
+  logins and sync (user_decryption.rs). Outgoing requests (Yubico, Duo, SSO) go through `App\Support\HttpClient`.
+- Writes in several steps run in `App\Database\Transaction::run()`, which writes the users' revisions
+  after the commit (`DbConn::transaction`). `App\Auth\KeyRotation` ports the rotation of the user key;
+  whatever is encrypted with that key must be part of it.
 - SSO ([setup guide](docs/sso.md)): `App\Auth\Sso\Sso` ports src/sso.rs, `OidcClient` src/sso_client.rs with what it takes from
   the openidconnect and oauth2 crates (discovery, token requests, ID token checks in `Jws`).
 - Scheduled jobs: `App\Scheduler\Jobs` ports the jobs of `schedule_jobs` (src/main.rs), `JobScheduler`

@@ -8,11 +8,11 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 
 | Area | Total | ✅ | 🟨 | ⬜ | ➖ | With tests |
 |---|--:|--:|--:|--:|--:|--:|
-| Routes | 321 | 279 | 15 | 26 | 1 | 294 |
-| Settings | 161 | 136 | 20 | 5 | 0 | 161 |
+| Routes | 321 | 305 | 15 | 0 | 1 | 320 |
+| Settings | 161 | 141 | 20 | 0 | 0 | 161 |
 | Scheduled jobs | 10 | 10 | 0 | 0 | 0 | 10 |
-| Database tables | 31 | 29 | 0 | 2 | 0 | 31 |
-| Templates | 76 | 62 | 14 | 0 | 0 | 76 |
+| Database tables | 31 | 31 | 0 | 0 | 0 | 31 |
+| Templates | 76 | 64 | 12 | 0 | 0 | 76 |
 | Static assets | 21 | 21 | 0 | 0 | 0 | 21 |
 
 ## Routes
@@ -44,17 +44,17 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/api/accounts/profile` | src/api/core/accounts.rs:881 | 1 | Compared with Vaultwarden in tests/Differential: AccountTest, and with organizations in OrganizationTest. |
 | ✅ | PUT `/api/accounts/avatar` | src/api/core/accounts.rs:904 | 1 | Compared with Vaultwarden in tests/Differential: AccountTest, and with organizations in OrganizationTest. |
 | ✅ | GET `/api/users/{user_id}/public-key` | src/api/core/accounts.rs:924 | 1 | Compared with Vaultwarden in tests/Differential: same status, headers and body. |
-| ⬜ | GET `/api/users/{user_id}/keys` | src/api/core/accounts.rs:939 | 0 |  |
+| ✅ | GET `/api/users/{user_id}/keys` | src/api/core/accounts.rs:939 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest and RegistrationTest. |
 | ✅ | GET `/api/accounts/keys` | src/api/core/accounts.rs:950 | 1 | Compared with Vaultwarden in tests/Differential: same status, headers and body. |
 | ✅ | POST `/api/accounts/keys` | src/api/core/accounts.rs:981 | 1 | Compared with Vaultwarden in tests/Differential: same status, headers and body. |
 | ✅ | POST `/api/accounts/password` | src/api/core/accounts.rs:1043 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ✅ | POST `/api/accounts/set-password` | src/api/core/accounts.rs:749 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ⬜ | POST `/api/sso-jit-provision-finish/password` | src/api/core/accounts.rs:764 | 0 |  |
-| ✅ | POST `/api/accounts/kdf` | src/api/core/accounts.rs:1203 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ⬜ | GET `/api/accounts/key-management/key-rotation-data` | src/api/core/accounts.rs:1503 | 0 |  |
-| ✅ | POST `/api/accounts/key-management/rotate-user-account-keys` | src/api/core/accounts.rs:1676 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest. Unlike Vaultwarden 1.37.5 and like Bitwarden, the rotation sets users.key_id to newUserKeyId, null when the request names none, so that clients since 2026.10 record the new id instead of having their new items refused (tests/Feature/Api/AccountManagementTest, tests/Clients/vault.spec.ts). |
+| ✅ | POST `/api/accounts/set-password` | src/api/core/accounts.rs:749 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
+| ✅ | POST `/api/sso-jit-provision-finish/password` | src/api/core/accounts.rs:764 | 2 | App\Http\Controllers\AccountsController; tests/Feature and tests/Differential. |
+| ✅ | POST `/api/accounts/kdf` | src/api/core/accounts.rs:1203 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
+| ✅ | GET `/api/accounts/key-management/key-rotation-data` | src/api/core/accounts.rs:1503 | 3 | App\Auth\KeyRotation; compared with Vaultwarden in tests/Differential/AccountManagementTest. |
+| ✅ | POST `/api/accounts/key-management/rotate-user-account-keys` | src/api/core/accounts.rs:1676 | 3 | Compared with Vaultwarden in tests/Differential/AccountManagementTest. Unlike Vaultwarden 1.37.5 and like Bitwarden, the rotation sets users.key_id to newUserKeyId, null when the request names none, so that clients since 2026.10 record the new id instead of having their new items refused (tests/Feature/Api/AccountManagementTest, tests/Clients/vault.spec.ts). |
 | ✅ | POST `/api/accounts/key-management/user-key-id` | src/api/core/accounts.rs:1978 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ⬜ | POST `/api/accounts/key-management/rotate-user-keys` | src/api/core/accounts.rs:1912 | 0 |  |
+| ✅ | POST `/api/accounts/key-management/rotate-user-keys` | src/api/core/accounts.rs:1912 | 3 | App\Auth\KeyRotation, in one transaction; compared with Vaultwarden in tests/Differential. |
 | ✅ | POST `/api/accounts/security-stamp` | src/api/core/accounts.rs:1990 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
 | ✅ | POST `/api/accounts/email-token` | src/api/core/accounts.rs:2014 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
 | ✅ | POST `/api/accounts/email` | src/api/core/accounts.rs:2080 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
@@ -69,16 +69,16 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/api/accounts/verify-password` | src/api/core/accounts.rs:2381 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
 | ✅ | POST `/api/accounts/api-key` | src/api/core/accounts.rs:2413 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
 | ✅ | POST `/api/accounts/rotate-api-key` | src/api/core/accounts.rs:2418 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ✅ | GET `/api/devices/knowndevice` | src/api/core/accounts.rs:2423 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ✅ | GET `/api/devices` | src/api/core/accounts.rs:2475 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ✅ | GET `/api/devices/identifier/{device_id}` | src/api/core/accounts.rs:2535 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ⬜ | POST `/api/devices/lost-trust` | src/api/core/accounts.rs:2488 | 0 |  |
+| ✅ | GET `/api/devices/knowndevice` | src/api/core/accounts.rs:2423 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
+| ✅ | GET `/api/devices` | src/api/core/accounts.rs:2475 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
+| ✅ | GET `/api/devices/identifier/{device_id}` | src/api/core/accounts.rs:2535 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
+| ✅ | POST `/api/devices/lost-trust` | src/api/core/accounts.rs:2488 | 2 | Trusted devices: compared with Vaultwarden in tests/Differential/SsoTest. |
 | ✅ | POST `/api/devices/identifier/{device_id}/token` | src/api/core/accounts.rs:2549 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. Registration with Bitwarden's push relay (PUSH_ENABLED) compared against a fake relay in tests/Differential/NotificationsTest; also tests/Feature/Notifications/PushTest. |
-| ⬜ | POST `/api/devices/untrust` | src/api/core/accounts.rs:2513 | 0 |  |
+| ✅ | POST `/api/devices/untrust` | src/api/core/accounts.rs:2513 | 2 | Trusted devices: compared with Vaultwarden in tests/Differential/SsoTest. |
 | ✅ | PUT `/api/devices/identifier/{device_id}/token` | src/api/core/accounts.rs:2554 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. Registration with Bitwarden's push relay (PUSH_ENABLED) compared against a fake relay in tests/Differential/NotificationsTest; also tests/Feature/Notifications/PushTest. |
 | ✅ | PUT `/api/devices/identifier/{device_id}/clear-token` | src/api/core/accounts.rs:2581 | 2 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. Registration with Bitwarden's push relay (PUSH_ENABLED) compared against a fake relay in tests/Differential/NotificationsTest; also tests/Feature/Notifications/PushTest. |
 | ✅ | POST `/api/devices/identifier/{device_id}/clear-token` | src/api/core/accounts.rs:2605 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. Registration with Bitwarden's push relay (PUSH_ENABLED) compared against a fake relay in tests/Differential/NotificationsTest; also tests/Feature/Notifications/PushTest. |
-| ⬜ | PUT `/api/devices/{device_id}/keys` | src/api/core/accounts.rs:2626 | 0 |  |
+| ✅ | PUT `/api/devices/{device_id}/keys` | src/api/core/accounts.rs:2626 | 2 | Trusted devices: compared with Vaultwarden in tests/Differential/SsoTest. |
 | ✅ | GET `/api/tasks` | src/api/core/accounts.rs:2652 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
 | ✅ | POST `/api/auth-requests` | src/api/core/accounts.rs:2672 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
 | ✅ | GET `/api/auth-requests/{auth_request_id}` | src/api/core/accounts.rs:2717 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
@@ -97,7 +97,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/api/ciphers/create` | src/api/core/ciphers.rs:472 | 2 | Personal and organization ciphers, also through groups, compared with Vaultwarden in tests/Differential (CipherTest, OrganizationTest, GroupTest, EventTest). Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | POST `/api/ciphers/import` | src/api/core/ciphers.rs:922 | 2 | Compared with Vaultwarden in tests/Differential/CipherTest, including the validation and partial imports. |
 | 🟨 | GET `/api/ciphers/{cipher_id}/attachment/{attachment_id}` | src/api/core/ciphers.rs:1705 | 2 | Compared with Vaultwarden in tests/Differential: personal ciphers in AttachmentTest, organization ciphers in OrganizationTest. Local storage only, no other OpenDAL backends. Live notifications compared in tests/Differential/NotificationsTest. |
-| ⬜ | GET `/api/ciphers/{cipher_id}/attachment/{attachment_id}/admin` | src/api/core/ciphers.rs:1715 | 0 |  |
+| ✅ | GET `/api/ciphers/{cipher_id}/attachment/{attachment_id}/admin` | src/api/core/ciphers.rs:1715 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | 🟨 | POST `/api/ciphers/{cipher_id}/attachment/v2` | src/api/core/ciphers.rs:1817 | 2 | Compared with Vaultwarden in tests/Differential: personal ciphers in AttachmentTest, organization ciphers in OrganizationTest. Local storage only, no other OpenDAL backends. Live notifications compared in tests/Differential/NotificationsTest. |
 | 🟨 | POST `/api/ciphers/{cipher_id}/attachment/{attachment_id}` | src/api/core/ciphers.rs:2007 | 2 | Compared with Vaultwarden in tests/Differential: personal ciphers in AttachmentTest, organization ciphers in OrganizationTest. Local storage only, no other OpenDAL backends. Live notifications compared in tests/Differential/NotificationsTest. |
 | 🟨 | POST `/api/ciphers/{cipher_id}/attachment` | src/api/core/ciphers.rs:2043 | 2 | Compared with Vaultwarden in tests/Differential: personal ciphers in AttachmentTest, organization ciphers in OrganizationTest. Local storage only, no other OpenDAL backends. Live notifications compared in tests/Differential/NotificationsTest. |
@@ -141,9 +141,9 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/api/ciphers/{cipher_id}/collections` | src/api/core/ciphers.rs:1181 | 1 | Personal and organization ciphers, also through groups, compared with Vaultwarden in tests/Differential (CipherTest, OrganizationTest, GroupTest, EventTest). Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | POST `/api/ciphers/{cipher_id}/collections-admin` | src/api/core/ciphers.rs:1209 | 1 | Personal and organization ciphers, also through groups, compared with Vaultwarden in tests/Differential (CipherTest, OrganizationTest, GroupTest, EventTest). Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | PUT `/api/ciphers/{cipher_id}/collections-admin` | src/api/core/ciphers.rs:1198 | 1 | Personal and organization ciphers, also through groups, compared with Vaultwarden in tests/Differential (CipherTest, OrganizationTest, GroupTest, EventTest). Live notifications compared in tests/Differential/NotificationsTest. |
-| ⬜ | PUT `/api/ciphers/{cipher_id}/shared-folders_v2` | src/api/core/ciphers.rs:1223 | 0 |  |
-| ⬜ | PUT `/api/ciphers/{cipher_id}/shared-folders` | src/api/core/ciphers.rs:1236 | 0 |  |
-| ⬜ | PUT `/api/ciphers/{cipher_id}/shared-folders-admin` | src/api/core/ciphers.rs:1249 | 0 |  |
+| ✅ | PUT `/api/ciphers/{cipher_id}/shared-folders_v2` | src/api/core/ciphers.rs:1223 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | PUT `/api/ciphers/{cipher_id}/shared-folders` | src/api/core/ciphers.rs:1236 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | PUT `/api/ciphers/{cipher_id}/shared-folders-admin` | src/api/core/ciphers.rs:1249 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | PUT `/api/ciphers/{cipher_id}/archive` | src/api/core/ciphers.rs:2505 | 1 | Compared with Vaultwarden in tests/Differential: personal ciphers in CipherTest, organization ciphers in OrganizationTest. Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | PUT `/api/ciphers/archive` | src/api/core/ciphers.rs:2510 | 1 | Compared with Vaultwarden in tests/Differential: personal ciphers in CipherTest, organization ciphers in OrganizationTest. Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | PUT `/api/ciphers/{cipher_id}/unarchive` | src/api/core/ciphers.rs:2520 | 1 | Compared with Vaultwarden in tests/Differential: personal ciphers in CipherTest, organization ciphers in OrganizationTest. Live notifications compared in tests/Differential/NotificationsTest. |
@@ -165,11 +165,11 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/api/emergency-access/{emer_id}/takeover` | src/api/core/emergency_access.rs:661 | 2 | Compared with Vaultwarden in tests/Differential/EmergencyAccessTest, without mail and with it (mails included). |
 | ✅ | POST `/api/emergency-access/{emer_id}/password` | src/api/core/emergency_access.rs:705 | 2 | Compared with Vaultwarden in tests/Differential/EmergencyAccessTest, without mail and with it (mails included). |
 | ✅ | POST `/api/emergency-access/{emer_id}/view` | src/api/core/emergency_access.rs:583 | 2 | Compared with Vaultwarden in tests/Differential/EmergencyAccessTest, without mail and with it (mails included). |
-| ⬜ | GET `/api/emergency-access/{emer_id}/{cipher_id}/attachment/{attachment_id}` | src/api/core/emergency_access.rs:625 | 0 |  |
+| ✅ | GET `/api/emergency-access/{emer_id}/{cipher_id}/attachment/{attachment_id}` | src/api/core/emergency_access.rs:625 | 1 | Compared with Vaultwarden in tests/Differential/EmergencyAccessTest. |
 | ✅ | GET `/api/emergency-access/{emer_id}/policies` | src/api/core/emergency_access.rs:764 | 2 | Compared with Vaultwarden in tests/Differential/EmergencyAccessTest, without mail and with it (mails included). |
 | ✅ | GET `/api/organizations/{org_id}/events` | src/api/core/events.rs:45 | 1 | Compared with Vaultwarden in tests/Differential/EventTest, with ORG_EVENTS_ENABLED on and off. |
 | ✅ | GET `/api/ciphers/{cipher_id}/events` | src/api/core/events.rs:78 | 1 | Compared with Vaultwarden in tests/Differential/EventTest, with ORG_EVENTS_ENABLED on and off. |
-| ⬜ | GET `/api/organizations/{org_id}/sends/{send_id}/events` | src/api/core/events.rs:110 | 0 |  |
+| ✅ | GET `/api/organizations/{org_id}/sends/{send_id}/events` | src/api/core/events.rs:110 | 2 | Compared with Vaultwarden in tests/Differential/EventTest, with ORG_EVENTS_ENABLED on and off. |
 | ✅ | GET `/api/organizations/{org_id}/users/{member_id}/events` | src/api/core/events.rs:143 | 1 | Compared with Vaultwarden in tests/Differential/EventTest, with ORG_EVENTS_ENABLED on and off. |
 | ✅ | GET `/api/folders` | src/api/core/folders.rs:18 | 1 | Compared with Vaultwarden in tests/Differential/FolderTest. |
 | ✅ | GET `/api/folders/{folder_id}` | src/api/core/folders.rs:30 | 1 | Compared with Vaultwarden in tests/Differential/FolderTest. |
@@ -194,9 +194,9 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | DELETE `/api/organizations/{org_id}/collections/{col_id}` | src/api/core/organizations.rs:825 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | DELETE `/api/organizations/{org_id}/collections` | src/api/core/organizations.rs:841 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | POST `/api/ciphers/bulk-collections` | src/api/core/organizations.rs:2387 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
-| ⬜ | POST `/api/ciphers/bulk-shared-folders` | src/api/core/organizations.rs:2506 | 0 |  |
+| ✅ | POST `/api/ciphers/bulk-shared-folders` | src/api/core/organizations.rs:2506 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | GET `/api/ciphers/organization-details` | src/api/core/organizations.rs:986 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
-| ⬜ | GET `/api/ciphers/organization-details/assigned` | src/api/core/organizations.rs:1046 | 0 |  |
+| ✅ | GET `/api/ciphers/organization-details/assigned` | src/api/core/organizations.rs:1046 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | POST `/api/organizations/domain/sso/verified` | src/api/core/organizations.rs:1080 | 1 | Compared with Vaultwarden in tests/Differential/SsoTest against a fake OpenID provider (.github/scripts/fake-services.php); also tests/Feature/Api/SsoTest and tests/Unit/Auth/SsoTest. |
 | ✅ | GET `/api/organizations/{org_id}/users` | src/api/core/organizations.rs:1103 | 1 | Compared with Vaultwarden in tests/Differential (OrganizationTest, GroupTest), with groups on and off. |
 | ✅ | POST `/api/organizations/{org_id}/users/invite` | src/api/core/organizations.rs:1301 | 2 | Compared with Vaultwarden in tests/Differential/MailTest, mails included, and without mail in OrganizationTest. |
@@ -216,14 +216,14 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | GET `/api/organizations/00000000-01DC-01DC-01DC-000000000000/policies/master-password` | src/api/core/organizations.rs:2567 | 1 | Compared with Vaultwarden in tests/Differential/PolicyTest, including what enabling the 2FA and single organization policies does to members. |
 | ✅ | GET `/api/organizations/{org_id}/policies/master-password` | src/api/core/organizations.rs:2578 | 1 | Compared with Vaultwarden in tests/Differential/PolicyTest, including what enabling the 2FA and single organization policies does to members. |
 | ✅ | GET `/api/organizations/{org_id}/policies/{pol_type}` | src/api/core/organizations.rs:2593 | 1 | Compared with Vaultwarden in tests/Differential/PolicyTest, including what enabling the 2FA and single organization policies does to members. |
-| ✅ | PUT `/api/organizations/{org_id}/policies/{pol_type}` | src/api/core/organizations.rs:2661 | 2 | Compared with Vaultwarden in tests/Differential/PolicyTest, including what enabling the 2FA and single organization policies does to members. |
+| ✅ | PUT `/api/organizations/{org_id}/policies/{pol_type}` | src/api/core/organizations.rs:2661 | 4 | Compared with Vaultwarden in tests/Differential/PolicyTest, including what enabling the 2FA and single organization policies does to members. |
 | ✅ | GET `/api/plans` | src/api/core/organizations.rs:2867 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | POST `/api/organizations/{org_id}/keys` | src/api/core/organizations.rs:1144 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
-| ✅ | GET `/api/organizations/{org_id}/keys` | src/api/core/organizations.rs:3686 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
-| ✅ | GET `/api/organizations/{org_id}/public-key` | src/api/core/organizations.rs:3640 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | GET `/api/organizations/{org_id}/keys` | src/api/core/organizations.rs:3686 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | GET `/api/organizations/{org_id}/public-key` | src/api/core/organizations.rs:3640 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | POST `/api/organizations/{org_id}/users/public-keys` | src/api/core/organizations.rs:2030 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | PUT `/api/organizations/{org_id}/users/{member_id}/revoke` | src/api/core/organizations.rs:2920 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
-| ⬜ | PUT `/api/organizations/{org_id}/users/revoke-self` | src/api/core/organizations.rs:2932 | 0 |  |
+| ✅ | PUT `/api/organizations/{org_id}/users/revoke-self` | src/api/core/organizations.rs:2932 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | PUT `/api/organizations/{org_id}/users/revoke` | src/api/core/organizations.rs:2963 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | PUT `/api/organizations/{org_id}/users/{member_id}/restore` | src/api/core/organizations.rs:3071 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | PUT `/api/organizations/{org_id}/users/{member_id}/restore/vnext` | src/api/core/organizations.rs:3058 | 1 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
@@ -239,10 +239,10 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | GET `/api/organizations/{org_id}/groups/{group_id}/users` | src/api/core/organizations.rs:3585 | 1 | Compared with Vaultwarden in tests/Differential/GroupTest, with ORG_GROUPS_ENABLED on and off. |
 | ✅ | PUT `/api/organizations/{org_id}/users/{user_id}/reset-password-enrollment` | src/api/core/organizations.rs:4121 | 1 | Compared with Vaultwarden in tests/Differential/MailTest (with mail, mails included) and AccountRecoveryTest (without). |
 | ✅ | GET `/api/organizations/{org_id}/users/{member_id}/reset-password-details` | src/api/core/organizations.rs:4014 | 1 | Compared with Vaultwarden in tests/Differential/MailTest (with mail, mails included) and AccountRecoveryTest (without). |
-| ⬜ | GET `/api/organizations/{org_id}/users/keys/pending-v2-upgrades` | src/api/core/organizations.rs:3832 | 0 |  |
-| ⬜ | POST `/api/organizations/{org_id}/users/keys/v2-upgrades` | src/api/core/organizations.rs:3894 | 0 |  |
-| ⬜ | GET `/api/organizations/{org_id}/private-key` | src/api/core/organizations.rs:3968 | 0 |  |
-| ⬜ | POST `/api/organizations/{org_id}/keys/organization-key-id` | src/api/core/organizations.rs:3993 | 0 |  |
+| ✅ | GET `/api/organizations/{org_id}/users/keys/pending-v2-upgrades` | src/api/core/organizations.rs:3832 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | POST `/api/organizations/{org_id}/users/keys/v2-upgrades` | src/api/core/organizations.rs:3894 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | GET `/api/organizations/{org_id}/private-key` | src/api/core/organizations.rs:3968 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
+| ✅ | POST `/api/organizations/{org_id}/keys/organization-key-id` | src/api/core/organizations.rs:3993 | 2 | Compared with Vaultwarden in tests/Differential/OrganizationTest. |
 | ✅ | PUT `/api/organizations/{org_id}/users/{member_id}/recover-account` | src/api/core/organizations.rs:3693 | 2 | Compared with Vaultwarden in tests/Differential/MailTest (with mail, mails included), AccountRecoveryTest (without) and TwoFactorTest (email 2FA as fallback). |
 | ✅ | GET `/api/organizations/{org_id}/export` | src/api/core/organizations.rs:4177 | 1 | Compared with Vaultwarden in tests/Differential/ImportExportTest. |
 | ✅ | POST `/api/organizations/{org_id}/api-key` | src/api/core/organizations.rs:4226 | 1 | Compared with Vaultwarden in tests/Differential/ApiKeyTest, with the login of the key. |
@@ -278,15 +278,15 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | DELETE `/api/two-factor/yubikey` | src/api/core/two_factor/yubikey.rs:206 | 1 | Compared with Vaultwarden in tests/Differential/TwoFactorTest against a fake Yubico server over HTTPS (.github/scripts/fake-services.php), with logins; also tests/Feature/Api/TwoFactorServicesTest. |
 | ✅ | POST `/api/accounts/request-otp` | src/api/core/two_factor/protected_actions.rs:64 | 1 | Compared with Vaultwarden in tests/Differential/TwoFactorTest on the servers with mail (codes read from the mails) and without; expiry and attempt limits in tests/Feature/Api/TwoFactorTest. |
 | ✅ | POST `/api/accounts/verify-otp` | src/api/core/two_factor/protected_actions.rs:105 | 1 | Compared with Vaultwarden in tests/Differential/TwoFactorTest on the servers with mail (codes read from the mails) and without; expiry and attempt limits in tests/Feature/Api/TwoFactorTest. |
-| ✅ | GET `/api/webauthn` | src/api/core/webauthn_login.rs:241 | 1 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
-| ⬜ | POST `/api/webauthn/attestation-options` | src/api/core/webauthn_login.rs:256 | 0 |  |
-| ⬜ | POST `/api/webauthn/assertion-options` | src/api/core/webauthn_login.rs:296 | 0 |  |
-| ⬜ | POST `/api/webauthn` | src/api/core/webauthn_login.rs:318 | 0 |  |
-| ⬜ | PUT `/api/webauthn` | src/api/core/webauthn_login.rs:375 | 0 |  |
-| ⬜ | POST `/api/webauthn/{id}/delete` | src/api/core/webauthn_login.rs:395 | 0 |  |
+| ✅ | GET `/api/webauthn` | src/api/core/webauthn_login.rs:241 | 3 | Compared with Vaultwarden in tests/Differential/AccountManagementTest; also tests/Feature/Api/AccountManagementTest. |
+| ✅ | POST `/api/webauthn/attestation-options` | src/api/core/webauthn_login.rs:256 | 2 | App\Auth\PasskeyLogin; compared with Vaultwarden in tests/Differential/PasskeyTest. |
+| ✅ | POST `/api/webauthn/assertion-options` | src/api/core/webauthn_login.rs:296 | 2 | App\Auth\PasskeyLogin; compared with Vaultwarden in tests/Differential/PasskeyTest. |
+| ✅ | POST `/api/webauthn` | src/api/core/webauthn_login.rs:318 | 2 | App\Auth\PasskeyLogin; compared with Vaultwarden in tests/Differential/PasskeyTest. |
+| ✅ | PUT `/api/webauthn` | src/api/core/webauthn_login.rs:375 | 2 | App\Auth\PasskeyLogin; compared with Vaultwarden in tests/Differential/PasskeyTest. |
+| ✅ | POST `/api/webauthn/{id}/delete` | src/api/core/webauthn_login.rs:395 | 2 | App\Auth\PasskeyLogin; compared with Vaultwarden in tests/Differential/PasskeyTest. |
 | ✅ | GET `/api/sends` | src/api/core/sends.rs:208 | 1 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | GET `/api/sends/{send_id}` | src/api/core/sends.rs:220 | 1 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
-| ✅ | POST `/api/sends` | src/api/core/sends.rs:229 | 2 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
+| ✅ | POST `/api/sends` | src/api/core/sends.rs:229 | 3 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | POST `/api/sends/access` | src/api/core/sends.rs:413 | 1 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | POST `/api/sends/access/file/{file_id}` | src/api/core/sends.rs:444 | 1 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
 | ✅ | PUT `/api/sends/{send_id}` | src/api/core/sends.rs:527 | 1 | Compared with Vaultwarden in tests/Differential/SendTest; the organization policies (Disable Send, Send Options) are covered by tests/Feature/Api/SendTest. Live notifications compared in tests/Differential/NotificationsTest. |
@@ -317,7 +317,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/admin/config/delete` | src/api/admin.rs:897 | 2 | Compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | POST `/admin/config/backup_db` | src/api/admin.rs:905 | 2 | VACUUM INTO next to the SQLite database, named like Vaultwarden names it; compared in tests/Differential/AdminTest. |
 | ✅ | POST `/admin/test/smtp` | src/api/admin.rs:342 | 2 | Compared with Vaultwarden in tests/Differential/AdminTest, with and without mail; the mails as well. |
-| ✅ | GET `/admin/users/overview` | src/api/admin.rs:377 | 1 | Compared with Vaultwarden in tests/Differential/AdminTest. |
+| ✅ | GET `/admin/users/overview` | src/api/admin.rs:377 | 2 | Compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | GET `/admin/organizations/overview` | src/api/admin.rs:639 | 1 | Compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | POST `/admin/organizations/{org_id}/delete` | src/api/admin.rs:659 | 1 | Compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | GET `/admin/diagnostics` | src/api/admin.rs:805 | 2 | Agreed deviation (AGENTS.md): names Kennword with the Vaultwarden release it mirrors, looks for newer versions in Kennword's repository and shows PHP's runtime; DNS resolves IPv4 only. Compared with Vaultwarden by structure in tests/Differential/AdminTest. |
@@ -325,14 +325,14 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | POST `/admin/users/{user_id}/invite/resend` | src/api/admin.rs:557 | 3 | Compared with Vaultwarden in tests/Differential/AdminTest, with and without mail; the mails as well. |
 | ✅ | GET `/admin/diagnostics/http` | src/api/admin.rs:883 | 2 | Compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | POST `/events/collect` | src/api/core/events.rs:210 | 1 | Compared with Vaultwarden in tests/Differential/EventTest, with ORG_EVENTS_ENABLED on and off. |
-| ✅ | POST `/identity/connect/token` | src/api/identity.rs:60 | 2 | Compared with Vaultwarden in tests/Differential: same status, headers and body. Password (with KDF upgrade and the 2FA organization policy), refresh token, user and organization API key, Send access (send_access), login with a device (auth requests) and SSO (authorization_code, with sign-up, linking by email and refresh through the provider); two-factor login with authenticator, email, YubiKey, Duo, WebAuthn, remembered device and recovery code; accounts, tokens and two-factor methods work across Vaultwarden and us on one database. |
+| ✅ | POST `/identity/connect/token` | src/api/identity.rs:60 | 4 | Compared with Vaultwarden in tests/Differential: same status, headers and body. Password (with KDF upgrade and the 2FA organization policy), refresh token, user and organization API key, Send access (send_access), login with a device (auth requests) and SSO (authorization_code, with sign-up, linking by email and refresh through the provider); two-factor login with authenticator, email, YubiKey, Duo, WebAuthn, remembered device and recovery code; accounts, tokens and two-factor methods work across Vaultwarden and us on one database. |
 | ✅ | POST `/identity/accounts/prelogin` | src/api/identity.rs:1150 | 2 | Compared with Vaultwarden in tests/Differential: same status, headers and body. |
 | ✅ | POST `/identity/accounts/prelogin/password` | src/api/identity.rs:1155 | 2 | Compared with Vaultwarden in tests/Differential: same status, headers and body. |
 | 🟨 | POST `/identity/accounts/register/send-verification-email` | src/api/identity.rs:1188 | 2 | Compared with Vaultwarden in tests/Differential: same status, headers and body. With mail and SIGNUPS_VERIFY the token is mailed instead (register_verify_email); not compared, since the mail servers of the differential tests run without SIGNUPS_VERIFY. |
 | ✅ | POST `/identity/accounts/register/verification-email-clicked` | src/api/identity.rs:1237 | 2 | Compared with Vaultwarden in tests/Differential/RegistrationTest (tokens signed with the shared key); the link of the verification mail in tests/Feature/Api/RegistrationTest. |
-| 🟨 | POST `/identity/accounts/register/finish` | src/api/identity.rs:1256 | 3 | Compared with Vaultwarden in tests/Differential: normal, organization and emergency access registrations (RegistrationTest, EmergencyAccessTest) and the welcome mail (MailTest). The welcome_must_verify mail of SIGNUPS_VERIFY is not compared. |
+| 🟨 | POST `/identity/accounts/register/finish` | src/api/identity.rs:1256 | 4 | Compared with Vaultwarden in tests/Differential: normal, organization and emergency access registrations (RegistrationTest, EmergencyAccessTest) and the welcome mail (MailTest). The welcome_must_verify mail of SIGNUPS_VERIFY is not compared. |
 | ✅ | GET `/identity/sso/prevalidate` | src/api/identity.rs:1352 | 1 | Compared with Vaultwarden in tests/Differential/SsoTest against a fake OpenID provider (.github/scripts/fake-services.php); also tests/Feature/Api/SsoTest and tests/Unit/Auth/SsoTest. |
-| ⬜ | GET `/identity/accounts/webauthn/assertion-options` | src/api/identity.rs:1342 | 0 |  |
+| ✅ | GET `/identity/accounts/webauthn/assertion-options` | src/api/identity.rs:1342 | 2 | App\Auth\PasskeyLogin; compared with Vaultwarden in tests/Differential/PasskeyTest. |
 | ✅ | GET `/identity/connect/authorize` | src/api/identity.rs:1468 | 1 | Compared with Vaultwarden in tests/Differential/SsoTest against a fake OpenID provider (.github/scripts/fake-services.php) and in tests/Differential/KeycloakTest against a real Keycloak; also tests/Feature/Api/SsoTest and tests/Unit/Auth/SsoTest. |
 | ✅ | GET `/identity/connect/oidc-signin` | src/api/identity.rs:1366 | 1 | Compared with Vaultwarden in tests/Differential/SsoTest against a fake OpenID provider (.github/scripts/fake-services.php) and in tests/Differential/KeycloakTest against a real Keycloak; also tests/Feature/Api/SsoTest and tests/Unit/Auth/SsoTest. |
 | ✅ | GET `/identity/connect/oidc-signin` | src/api/identity.rs:1374 | 1 | Compared with Vaultwarden in tests/Differential/SsoTest against a fake OpenID provider (.github/scripts/fake-services.php) and in tests/Differential/KeycloakTest against a real Keycloak; also tests/Feature/Api/SsoTest and tests/Unit/Auth/SsoTest. |
@@ -403,7 +403,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `INVITATION_ORG_NAME` | src/config.rs:716 | 3 | Names the organization in the invitations of the admin panel; compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | `EVENTS_DAYS_RETAIN` | src/config.rs:719 | 2 | Event::cleanEvents, run by the event_cleanup job, which needs a retention other than 0. Tested in tests/Feature/Scheduler. |
 | ✅ | `CLIENT_SUPPRESS_ONBOARDING` | src/config.rs:724 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it; tested in tests/Feature/Api/AccountManagementTest. |
-| ⬜ | `CLIENT_KDF_ITER` | src/config.rs:726 | 1 |  |
+| ✅ | `CLIENT_KDF_ITER` | src/config.rs:726 | 2 | Like in release builds of Vaultwarden, the default always counts. |
 | ✅ | `IP_HEADER` | src/config.rs:733 | 2 | Read like Vaultwarden and used: DOMAIN for mount path, origin, CORS, Host and token issuers; the IP settings for the client IP; the CSP sources in the security headers. |
 | ✅ | `_IP_HEADER_ENABLED` | src/config.rs:735 | 2 | Read like Vaultwarden and used: DOMAIN for mount path, origin, CORS, Host and token issuers; the IP settings for the client IP; the CSP sources in the security headers. |
 | ✅ | `IP_HEADER_TRUSTED_PROXIES` | src/config.rs:743 | 2 | Agreed deviation: "local" covers loopback, private and link-local addresses and the shared address space only, not every non-global address (docs/configuration.md, Stricter checks). Tested in tests/Unit/Auth/ClientIpTest. |
@@ -420,9 +420,9 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `HTTP_REQUEST_BLOCK_NON_GLOBAL_IPS` | src/config.rs:779 | 5 | App\Support\HttpClient::blockReason for addresses and resolved names, on every redirect. |
 | ✅ | `DISABLE_2FA_REMEMBER` | src/config.rs:783 | 2 | Ported (TwoFactorController and friends); tested with non-default values in tests/Feature/Api/TwoFactorTest. |
 | ✅ | `TWO_FACTOR_REMEMBER_DAYS` | src/config.rs:785 | 2 | Lifetime of the remember token (Device::refreshTwofactorRemember), validated from 1 to 90; tested in tests/Feature/Api/TwoFactorTest. |
-| ⬜ | `WEBAUTHN_2FA_PREFER_USER_VERIFICATION` | src/config.rs:788 | 1 |  |
+| ✅ | `WEBAUTHN_2FA_PREFER_USER_VERIFICATION` | src/config.rs:788 | 2 | tests/Feature/Api/WebauthnTest. |
 | ✅ | `AUTHENTICATOR_DISABLE_TIME_DRIFT` | src/config.rs:792 | 2 | Ported (TwoFactorController and friends); tested with non-default values in tests/Feature/Api/TwoFactorTest. |
-| ⬜ | `PASSKEY_LOGIN_EXTRA_ORIGINS` | src/config.rs:797 | 1 |  |
+| ✅ | `PASSKEY_LOGIN_EXTRA_ORIGINS` | src/config.rs:797 | 2 | tests/Feature/Api/PasskeyLoginTest. |
 | ✅ | `EXPERIMENTAL_CLIENT_FEATURE_FLAGS` | src/config.rs:800 | 3 | Read, defaulted and validated like Vaultwarden (App\Config); GET /api/config lists the supported flags (tests/Feature/Api/AccountManagementTest, compared in tests/Differential/AccountManagementTest). |
 | ✅ | `REQUIRE_DEVICE_EMAIL` | src/config.rs:804 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it; tested in tests/Feature/Api/LoginTest. |
 | ✅ | `RELOAD_TEMPLATES` | src/config.rs:808 | 2 | Read like Vaultwarden (environment, *_FILE, config.json, default) and used: DATABASE_URL drives the default connection, the templates folder and reload drive the renderer. |
@@ -449,7 +449,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `ADMIN_RATELIMIT_MAX_BURST` | src/config.rs:865 | 2 | Limits the admin logins per IP with App\Support\RateLimiter; tested in tests/Feature/Api/AdminTest. |
 | ✅ | `ADMIN_SESSION_LIFETIME` | src/config.rs:868 | 3 | Lifetime of the session token and its cookie; tested in tests/Feature/Api/AdminTest and compared in tests/Differential/AdminTest. |
 | ✅ | `ORG_GROUPS_ENABLED` | src/config.rs:871 | 2 | Compared with Vaultwarden in tests/Differential/GroupTest, with ORG_GROUPS_ENABLED on and off. |
-| ⬜ | `EXPERIMENTAL_CUSTOM_ROLES` | src/config.rs:875 | 1 |  |
+| ✅ | `EXPERIMENTAL_CUSTOM_ROLES` | src/config.rs:875 | 4 | App\Models\CustomPermission and the guards in App\Auth; compared with Vaultwarden on the features pair. |
 | ✅ | `INCREASE_NOTE_SIZE_LIMIT` | src/config.rs:879 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it; tested in tests/Feature/Api/CipherTest. |
 | ✅ | `_MAX_NOTE_SIZE` | src/config.rs:881 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it; tested in tests/Feature/Api/CipherTest. |
 | ✅ | `ENFORCE_SINGLE_ORG_WITH_RESET_PW_POLICY` | src/config.rs:886 | 2 | tests/Feature/Api/SingleOrgResetPolicyTest. |
@@ -469,7 +469,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `SSO_CALLBACK_PATH` | src/config.rs:920 | 2 | Read, defaulted and validated like Vaultwarden (App\Config); compared with Vaultwarden in tests/Differential/SsoTest against a fake OpenID provider (.github/scripts/fake-services.php) and in tests/Differential/KeycloakTest against a real Keycloak; also tests/Feature/Api/SsoTest and tests/Unit/Auth/SsoTest. |
 | ✅ | `SSO_MASTER_PASSWORD_POLICY` | src/config.rs:922 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it (App\Auth\Sso, App\Http\Controllers\IdentityController); compared with Vaultwarden in tests/Differential/KeycloakTest against a real Keycloak, switched through the admin panel, and set up as docs/sso.md describes. |
 | ✅ | `SSO_AUTH_ONLY_NOT_SESSION` | src/config.rs:924 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it (App\Auth\Sso, App\Http\Controllers\IdentityController); compared with Vaultwarden in tests/Differential/KeycloakTest against a real Keycloak, switched through the admin panel, and set up as docs/sso.md describes. |
-| ⬜ | `SSO_TRUSTED_DEVICE_ENCRYPTION` | src/config.rs:926 | 1 |  |
+| ✅ | `SSO_TRUSTED_DEVICE_ENCRYPTION` | src/config.rs:926 | 4 | App\Auth\UserDecryption; compared with Vaultwarden in tests/Differential/SsoTest. |
 | ✅ | `SSO_CLIENT_CACHE_EXPIRATION` | src/config.rs:928 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it (App\Auth\Sso, App\Http\Controllers\IdentityController); compared with Vaultwarden in tests/Differential/KeycloakTest against a real Keycloak, switched through the admin panel, and set up as docs/sso.md describes. |
 | 🟨 | `SSO_DEBUG_TOKENS` | src/config.rs:930 | 1 | Read, defaulted and validated like Vaultwarden (App\Config). It switches the debug line of the authenticated user between its identifier and the whole struct (tests/Feature/Api/SsoProviderTest); the token logs of sso_client.rs are not ported. |
 | ✅ | `_ENABLE_YUBICO` | src/config.rs:936 | 2 | Compared with Vaultwarden in tests/Differential/TwoFactorTest against a fake Yubico server over HTTPS (.github/scripts/fake-services.php), with logins; also tests/Feature/Api/TwoFactorServicesTest. |
@@ -530,7 +530,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `ciphers` | src/db/schema.rs:11 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `ciphers_collections` | src/db/schema.rs:30 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `collections` | src/db/schema.rs:37 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
-| ✅ | `devices` | src/db/schema.rs:48 | 3 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
+| ✅ | `devices` | src/db/schema.rs:48 | 4 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `event` | src/db/schema.rs:66 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `favorites` | src/db/schema.rs:88 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `folders` | src/db/schema.rs:95 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
@@ -544,7 +544,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `twofactor_incomplete` | src/db/schema.rs:187 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `twofactor_duo_ctx` | src/db/schema.rs:198 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `users` | src/db/schema.rs:207 | 3 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
-| ⬜ | `user_signature_key_pairs` | src/db/schema.rs:248 | 2 |  |
+| ✅ | `user_signature_key_pairs` | src/db/schema.rs:248 | 3 | App\Models\UserSignatureKeyPair. |
 | ✅ | `users_collections` | src/db/schema.rs:260 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `users_organizations` | src/db/schema.rs:270 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `organization_api_key` | src/db/schema.rs:296 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
@@ -556,7 +556,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `collections_groups` | src/db/schema.rs:364 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `auth_requests` | src/db/schema.rs:374 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `archives` | src/db/schema.rs:394 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
-| ⬜ | `webauthn_credentials` | src/db/schema.rs:402 | 2 |  |
+| ✅ | `webauthn_credentials` | src/db/schema.rs:402 | 3 | App\Models\WebauthnCredential. |
 
 ## Templates
 
@@ -622,8 +622,8 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `email/send_org_invite.html` | src/static/templates/email/send_org_invite.html.hbs | 2 | Compared with Vaultwarden in tests/Differential/MailTest: subject, text and HTML of the mail. |
 | ✅ | `email/send_single_org_removed_from_org` | src/static/templates/email/send_single_org_removed_from_org.hbs | 2 | Compared with Vaultwarden in tests/Differential/MailTest: subject, text and HTML of the mail. |
 | ✅ | `email/send_single_org_removed_from_org.html` | src/static/templates/email/send_single_org_removed_from_org.html.hbs | 2 | Compared with Vaultwarden in tests/Differential/MailTest: subject, text and HTML of the mail. |
-| 🟨 | `email/sends_otp` | src/static/templates/email/sends_otp.hbs | 3 | App\Mail\Mail::sendSendsOtp; compared with Vaultwarden in tests/Differential/SendTest, which has not run against 1.38.0 yet. |
-| 🟨 | `email/sends_otp.html` | src/static/templates/email/sends_otp.html.hbs | 3 | App\Mail\Mail::sendSendsOtp; compared with Vaultwarden in tests/Differential/SendTest, which has not run against 1.38.0 yet. |
+| ✅ | `email/sends_otp` | src/static/templates/email/sends_otp.hbs | 3 | App\Mail\Mail::sendSendsOtp; compared with Vaultwarden in tests/Differential/SendTest. |
+| ✅ | `email/sends_otp.html` | src/static/templates/email/sends_otp.html.hbs | 3 | App\Mail\Mail::sendSendsOtp; compared with Vaultwarden in tests/Differential/SendTest. |
 | ✅ | `email/smtp_test` | src/static/templates/email/smtp_test.hbs | 2 | Sent by POST /admin/test/smtp; compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | `email/smtp_test.html` | src/static/templates/email/smtp_test.html.hbs | 2 | Sent by POST /admin/test/smtp; compared with Vaultwarden in tests/Differential/AdminTest. |
 | 🟨 | `email/sso_change_email` | src/static/templates/email/sso_change_email.hbs | 1 | App\Mail\Mail renders it (tests/Feature/Mail/MailTest) and the SSO login sends it when the provider reports another address than the account has; not compared with Vaultwarden. |

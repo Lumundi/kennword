@@ -6,7 +6,8 @@ what to watch out for with each, and how to test the result.
 
 SSO replaces the login, not the encryption. The vault stays encrypted with each user's master password:
 at the first SSO login a new user sets one, and every user enters it to unlock the vault after logging
-in. Vaultwarden, and so Kennword, has no Key Connector and no trusted devices.
+in. Vaultwarden, and so Kennword, has no Key Connector. With `SSO_TRUSTED_DEVICE_ENCRYPTION=true` a user
+with a master password can also unlock the vault with a device they trust.
 
 ## How the login works
 

@@ -136,9 +136,9 @@ class MigrationTest extends TestCase
         $this->attachment('owner', $shared, 'attachment of an organization');
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/1", ['policy' => ['enabled' => true, 'data' => ['minComplexity' => 2, 'minLength' => 12]]]));
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/2", ['policy' => ['enabled' => true, 'data' => ['useUpper' => true, 'minLength' => 14]]]));
-        $this->ok($this->put('owner', "/api/organizations/{$org}/policies/8", ['policy' => ['enabled' => true, 'data' => ['autoEnrollEnabled' => false]]]));
-        // Fill Assist (Vaultwarden 1.37.5) needs the single organization policy.
+        // Account recovery and Fill Assist need the single organization policy.
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/3", ['policy' => ['enabled' => true, 'data' => null]]));
+        $this->ok($this->put('owner', "/api/organizations/{$org}/policies/8", ['policy' => ['enabled' => true, 'data' => ['autoEnrollEnabled' => false]]]));
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/22", ['policy' => ['enabled' => true, 'data' => ['rulesUrl' => 'https://rules.example/feed']]]));
         // Send controls, which the server derives with a new id for every answer until it is saved.
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/21", ['policy' => ['enabled' => true, 'data' => ['whoCanAccess' => 1, 'deletionHours' => 720, 'allowedSendTypes' => [0, 1]]]]));

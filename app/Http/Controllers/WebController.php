@@ -237,7 +237,7 @@ final readonly class WebController
     }
 
     /**
-     * grass_compiler::from_string with the compressed output style.
+     * sasso_core::compile with the compressed output style.
      */
     private static function compileScss(string $scss): string
     {
