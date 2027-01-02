@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Auth\ClientVersion;
 use App\Auth\Headers;
 use App\Auth\OwnerHeaders;
+use App\Auth\UserDecryption;
 use App\Config\Config;
 use App\Http\ApiError;
 use App\Http\Data\Body;
@@ -87,18 +88,6 @@ final readonly class CiphersController
 
         $sends = Send::findByUser($user->uuid)->map(static fn (Send $send): array => $send->toApi())->all();
         $folders = Folder::findByUser($user->uuid)->map(static fn (Folder $folder): array => $folder->toApi())->all();
-        $masterPasswordUnlock = $user->password_hash === '' ? null : [
-            'kdf' => [
-                'kdfType' => $user->client_kdf_type,
-                'iterations' => $user->client_kdf_iter,
-                'memory' => $user->client_kdf_memory,
-                'parallelism' => $user->client_kdf_parallelism,
-            ],
-            // Named inconsistently; the apps move to the "wrapped" variant.
-            'masterKeyEncryptedUserKey' => $user->akey,
-            'masterKeyWrappedUserKey' => $user->akey,
-            'salt' => $user->email,
-        ];
 
         return Json::response(Json::sorted([
             'profile' => $profile,
@@ -109,10 +98,7 @@ final readonly class CiphersController
             'ciphers' => $ciphers,
             'domains' => $excludeDomains ? null : CoreController::eqDomains($user, noExcluded: true),
             'sends' => array_values($sends),
-            'userDecryption' => [
-                'masterPasswordUnlock' => $masterPasswordUnlock,
-                'userKeyId' => $user->key_id,
-            ],
+            'userDecryption' => UserDecryption::forSync($user, $headers->device, $this->config),
             'object' => 'sync',
         ]));
     }

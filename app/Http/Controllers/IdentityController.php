@@ -12,8 +12,10 @@ use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
 use App\Auth\LoginClaims;
 use App\Auth\MasterPasswordPolicy;
+use App\Auth\PasskeyLogin;
 use App\Auth\Secure;
 use App\Auth\Sso\Sso;
+use App\Auth\UserDecryption;
 use App\Config\Config;
 use App\Http\Accept;
 use App\Http\ApiError;
@@ -45,6 +47,7 @@ use App\Models\SsoUser;
 use App\Models\TwoFactor;
 use App\Models\TwoFactorIncomplete;
 use App\Models\User;
+use App\Models\WebauthnCredential;
 use App\Support\CheckedInt;
 use App\Support\Dates;
 use App\Support\EscapeDebug;
@@ -72,6 +75,7 @@ final readonly class IdentityController
         private RateLimiter $limiter,
         private AccountsController $accounts,
         private AccountBackoff $backoff,
+        private PasskeyLogin $passkeys,
     ) {}
 
     /**
@@ -119,7 +123,7 @@ final readonly class IdentityController
     {
         return match (true) {
             $grantType === 'refresh_token' => $this->refreshLogin($required('refresh_token', 'refresh_token cannot be blank'), $field('client_id'), $ip),
-            $grantType === 'password' && $this->config->bool('sso_enabled') && $this->config->bool('sso_only') => throw ApiError::message('SSO sign-in is required'),
+            in_array($grantType, ['password', 'webauthn'], true) && $this->config->bool('sso_enabled') && $this->config->bool('sso_only') => throw ApiError::message('SSO sign-in is required'),
             $grantType === 'password' => $this->passwordLogin(
                 clientId: $required('client_id', 'client_id cannot be blank'),
                 password: $required('password', 'password cannot be blank'),
@@ -166,6 +170,19 @@ final readonly class IdentityController
                 userId: $userId,
             ),
             $grantType === 'authorization_code' => throw ApiError::message('SSO sign-in is not available'),
+            $grantType === 'webauthn' => $this->passkeyLogin(
+                clientId: $required('client_id', 'client_id cannot be blank'),
+                token: $required('token', 'token cannot be blank'),
+                deviceResponse: $required('device_response', 'deviceResponse cannot be blank'),
+                scope: $required('scope', 'scope cannot be blank'),
+                device: [
+                    $required('device_identifier', 'device_identifier cannot be blank'),
+                    $required('device_name', 'device_name cannot be blank'),
+                    $required('device_type', 'device_type cannot be blank'),
+                ],
+                ip: $ip,
+                userId: $userId,
+            ),
             $grantType === 'send_access' => $this->sendAccessLogin(
                 fn (): string => $required('client_id', 'client_id cannot be blank'),
                 // Fields without aliases.
@@ -506,6 +523,64 @@ final readonly class IdentityController
     }
 
     /**
+     * identity::passkey_login: the assertion of a passkey names and proves
+     * the user. The user verification of the authenticator stands in for
+     * two-step login, but an organization's policy for it still applies.
+     *
+     * @param  array{string, string, string}  $device  Identifier, name and type
+     * @param  ?string  $userId  Set once the assertion is verified
+     *
+     * @param-out string $userId
+     *
+     * @throws ApiError
+     */
+    private function passkeyLogin(string $clientId, string $token, string $deviceResponse, string $scope, array $device, string $ip, ?string &$userId): Response
+    {
+        AuthMethod::Webauthn->checkScope($scope);
+        $this->limiter->check('login', $ip);
+        if (! $this->config->isPasskeyLoginAvailable()) {
+            throw ApiError::message('Passkey login is not available');
+        }
+
+        [$user, $credential] = $this->passkeys->assertLogin($token, $deviceResponse, $ip);
+        $userId = $user->uuid;
+        $failed = "IP: {$ip}. Username: ".EscapeDebug::of($user->email).'.';
+        if (! $user->enabled) {
+            throw ApiError::message('This user has been disabled', logMessage: $failed, event: Event::USER_FAILED_LOG_IN);
+        }
+        $this->checkClientVersion($user, $ip);
+        if ($user->verified_at === null && $this->config->mailEnabled() && $this->config->bool('signups_verify')) {
+            $this->remindToVerify($user);
+
+            throw ApiError::message('Please verify your email before trying again.', logMessage: $failed, event: Event::USER_FAILED_LOG_IN);
+        }
+
+        $loginDevice = $this->getDevice($user, ...$device);
+        if (TwoFactor::findByUser($user->uuid)->isEmpty()) {
+            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $loginDevice->atype, $ip);
+        }
+
+        return $this->authenticatedResponse($user, $loginDevice, AuthTokens::new($loginDevice, $user, AuthMethod::Webauthn, $clientId, $this->jwt), $ip, passkey: $credential);
+    }
+
+    /**
+     * GET /identity/accounts/webauthn/assertion-options: the challenge of a
+     * login with passkey, for anyone who asks.
+     *
+     * @throws ApiError
+     */
+    public function getWebauthnLoginAssertionOptions(Request $request): Response
+    {
+        if (! $this->config->isPasskeyLoginAvailable()) {
+            throw ApiError::message('Passkey login is not available');
+        }
+        // Each call signs a token.
+        $this->limiter->check('unauthenticated', ClientIp::resolve($request, $this->config));
+
+        return Json::response($this->passkeys->loginAssertionOptions());
+    }
+
+    /**
      * check_client_version: every login needs the Bitwarden-Client-Version
      * header, and an account with V2 encryption a client that knows it.
      * Called once the credentials are checked, so that nobody else learns
@@ -657,7 +732,7 @@ final readonly class IdentityController
         $userId = $user->uuid;
         $tokens = $sso->redeem($loginDevice, $user, $clientId, $ssoUser, $auth, $infos);
 
-        return $this->authenticatedResponse($user, $loginDevice, $tokens, $ip, $twofactorToken);
+        return $this->authenticatedResponse($user, $loginDevice, $tokens, $ip, $twofactorToken, ssoLogin: true);
     }
 
     /**
@@ -818,11 +893,11 @@ final readonly class IdentityController
             'ForcePasswordReset' => false,
             'scope' => AuthMethod::UserApiKey->scope(),
             'AccountKeys' => self::accountKeys($user),
-            'UserDecryptionOptions' => self::decryptionOptions($user),
+            'UserDecryptionOptions' => UserDecryption::forToken($user, $loginDevice, withTrusted: false, config: $this->config),
         ]));
     }
 
-    private function authenticatedResponse(User $user, Device $device, AuthTokens $tokens, string $ip, ?string $twofactorToken = null): Response
+    private function authenticatedResponse(User $user, Device $device, AuthTokens $tokens, string $ip, ?string $twofactorToken = null, bool $ssoLogin = false, ?WebauthnCredential $passkey = null): Response
     {
         $this->notifyNewDevice($user, $device, $ip);
 
@@ -833,6 +908,12 @@ final readonly class IdentityController
 
         // Saved to track usage and the new status.
         $device->save();
+
+        $decryption = UserDecryption::forToken($user, $device, withTrusted: $ssoLogin, config: $this->config);
+        $prfOption = $passkey?->toLoginPrfOption();
+        if ($prfOption !== null) {
+            $decryption['WebAuthnPrfOption'] = $prfOption;
+        }
 
         $result = [
             'access_token' => $tokens->accessToken(),
@@ -848,7 +929,7 @@ final readonly class IdentityController
             'MasterPasswordPolicy' => MasterPasswordPolicy::forIdentity($user, $this->config),
             'scope' => $tokens->scope(),
             'AccountKeys' => self::accountKeys($user),
-            'UserDecryptionOptions' => self::decryptionOptions($user),
+            'UserDecryptionOptions' => $decryption,
         ];
         if ($user->akey !== '') {
             $result['Key'] = $user->akey;
@@ -1150,31 +1231,6 @@ final readonly class IdentityController
                 'Object' => 'publicKeyEncryptionKeyPair',
             ],
             'Object' => 'privateKeys',
-        ]);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private static function decryptionOptions(User $user): array
-    {
-        $hasMasterPassword = $user->password_hash !== '';
-
-        return Json::sorted([
-            'HasMasterPassword' => $hasMasterPassword,
-            'MasterPasswordUnlock' => $hasMasterPassword ? [
-                'Kdf' => [
-                    'KdfType' => $user->client_kdf_type,
-                    'Iterations' => $user->client_kdf_iter,
-                    'Memory' => $user->client_kdf_memory,
-                    'Parallelism' => $user->client_kdf_parallelism,
-                ],
-                // Named inconsistently upstream; clients move to the wrapped variant.
-                'MasterKeyEncryptedUserKey' => $user->akey,
-                'MasterKeyWrappedUserKey' => $user->akey,
-                'Salt' => $user->email,
-            ] : null,
-            'Object' => 'userDecryptionOptions',
         ]);
     }
 

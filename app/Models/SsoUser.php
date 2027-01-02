@@ -89,6 +89,11 @@ final class SsoUser extends Model
         return $user === null ? null : [$user, self::query()->where('user_uuid', $user->uuid)->first()];
     }
 
+    public static function findByUser(string $userUuid): ?self
+    {
+        return self::query()->where('user_uuid', $userUuid)->first();
+    }
+
     /**
      * Whether the database holds a linked identity or a user's address that
      * it takes for these although the exact lookups above found none, as

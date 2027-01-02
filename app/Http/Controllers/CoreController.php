@@ -136,15 +136,6 @@ final readonly class CoreController
     }
 
     /**
-     * GET /api/webauthn: the passkeys for logging in, which Vaultwarden does
-     * not support; an empty list keeps key rotation working.
-     */
-    public function getApiWebauthn(Headers $headers): Response
-    {
-        return Json::response(Json::sorted(['object' => 'list', 'data' => [], 'continuationToken' => null]));
-    }
-
-    /**
      * GET /api/settings/domains
      */
     public function getSettingsDomains(Headers $headers): Response

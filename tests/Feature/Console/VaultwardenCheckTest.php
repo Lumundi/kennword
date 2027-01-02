@@ -3,12 +3,15 @@
 namespace Tests\Feature\Console;
 
 use App\Auth\RsaKeys;
+use App\Auth\Webauthn\CoseKey;
+use App\Auth\Webauthn\Credential;
 use App\Database\VaultwardenMigrator;
 use App\Models\Attachment;
 use App\Models\Cipher;
 use App\Models\Send;
 use App\Models\TwoFactor;
 use App\Models\User;
+use App\Support\Random;
 use DateTimeImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\Artisan;
@@ -95,6 +98,10 @@ class VaultwardenCheckTest extends TestCase
         $third = User::new('third@example.com');
         $third->save();
         TwoFactor::new($third->uuid, TwoFactor::TYPE_WEBAUTHN, '[{"name": "top-secret-key"}]')->save();
+        foreach (['top-secret-passkey' => '{"cred":{"cred_id":"top-secret-id"}}', 'readable' => Credential::legacy($key->credentialId, CoseKey::es256(substr($point, 1, 32), substr($point, 33)), 0, true, 'required')->toPasskey()] as $name => $credential) {
+            $connection->table('webauthn_credentials')->insert(['uuid' => Random::uuid(), 'user_uuid' => $third->uuid, 'name' => $name, 'credential_id' => "id-of-{$name}",
+                'credential' => $credential, 'supports_prf' => false, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-01 00:00:00']);
+        }
 
         [$status, $output] = $this->check();
 
@@ -105,8 +112,10 @@ class VaultwardenCheckTest extends TestCase
         $this->assertMatchesRegularExpression('/Files \.+ attachments 1 missing/', $output);
         $this->assertMatchesRegularExpression('/Security keys to convert \.+ 1 U2F user, 1 old WebAuthn user/', $output);
         $this->assertMatchesRegularExpression('/Security keys \.+ 1 unreadable row/', $output);
-        $this->assertStringContainsString('3 problems', $output);
-        $this->assertPrivate($output, ['top-secret', 'last tuesday', 'other@example.com', '2.broken']);
+        $this->assertMatchesRegularExpression('/Passkeys \.+ 2\b/', $output);
+        $this->assertMatchesRegularExpression('/Passkeys \.+ 1 unreadable row/', $output);
+        $this->assertStringContainsString('4 problems', $output);
+        $this->assertPrivate($output, ['top-secret', 'id-of-', 'last tuesday', 'other@example.com', '2.broken']);
 
         // kennword:migrate converts what it can, as Vaultwarden does at every start.
         $connection->table('twofactor')->where('user_uuid', $third->uuid)->delete();

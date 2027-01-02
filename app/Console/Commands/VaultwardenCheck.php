@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Auth\Webauthn\Credential;
 use App\Auth\Webauthn\Registrations;
 use App\Auth\Webauthn\U2fRegistration;
 use App\Config\Config;
@@ -70,6 +71,7 @@ class VaultwardenCheck extends Command
         'sends' => 'Sends',
         'devices' => 'Devices',
         'twofactor' => 'Two-factor methods',
+        'webauthn_credentials' => 'Passkeys',
         'emergency_access' => 'Emergency access',
         'auth_requests' => 'Login requests',
         'event' => 'Events',
@@ -491,6 +493,12 @@ class VaultwardenCheck extends Command
         if ($u2f + $old > 0) {
             $this->note('Security keys to convert', implode(', ', array_filter([$u2f > 0 ? self::plural($u2f, 'U2F user') : '', $old > 0 ? self::plural($old, 'old WebAuthn user') : ''])));
             $this->line('    kennword:migrate converts them, as Vaultwarden does at every start.');
+        }
+        // Missing in installations from before Vaultwarden 1.38.0.
+        $passkeys = $this->countRows($connection, 'webauthn_credentials', 'uuid', ['credential'],
+            static fn (stdClass $row): bool => Credential::fromPasskey(self::text($row->credential ?? null) ?? '') === null);
+        if ($passkeys > 0) {
+            $this->problem('Passkeys', self::plural($passkeys, 'unreadable row'), 'These passkeys cannot log in, here as in Vaultwarden. Have their users remove them and add them again.');
         }
         if ($broken > 0) {
             $this->problem('Security keys', self::plural($broken, 'unreadable row'), 'These keys cannot log in, here as in Vaultwarden, which does not even start with unreadable U2F data. '

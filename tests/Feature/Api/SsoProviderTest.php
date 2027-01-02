@@ -9,6 +9,7 @@ use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
+use Tests\Attributes\Parity;
 use Tests\Concerns\UsesFakeServices;
 use Tests\Concerns\UsesVaultwardenDatabase;
 use Tests\TestCase;
@@ -70,6 +71,28 @@ class SsoProviderTest extends TestCase
         // Without a status at all, the setting allows the link.
         $this->login($this->ssoCode(['email' => 'victim@example.com', 'verified' => 'unknown']))->assertStatus(200);
         $this->assertNotNull((SsoUser::findByMail('victim@example.com') ?? [null, null])[1]);
+    }
+
+    /**
+     * Trusted devices: only an SSO login is offered them, and only with a master password.
+     */
+    #[Parity('config:SSO_TRUSTED_DEVICE_ENCRYPTION')]
+    public function test_trusted_devices_after_an_sso_login(): void
+    {
+        $user = User::new('trusted@example.com');
+        $user->setPassword('hash', 'user-key', false, null);
+        $user->private_key = '2.private';
+        $user->save();
+        $code = fn (string $email): string => $this->ssoCode(['email' => $email, 'verified' => 'true']);
+
+        $this->login($code('trusted@example.com'))->assertStatus(200)->assertJsonMissingPath('UserDecryptionOptions.trustedDeviceOption');
+
+        $this->changeVaultwardenEnvironment(['SSO_TRUSTED_DEVICE_ENCRYPTION' => 'true']);
+        $this->login($code('trusted@example.com'))->assertStatus(200)
+            ->assertJsonPath('UserDecryptionOptions.trustedDeviceOption', ['hasAdminApproval' => false, 'hasLoginApprovingDevice' => false,
+                'hasManageResetPasswordPermission' => false, 'isTdeOffboarding' => false]);
+        $this->login($code('fresh@example.com'))->assertStatus(200)->assertJsonPath('UserDecryptionOptions.hasMasterPassword', false)
+            ->assertJsonMissingPath('UserDecryptionOptions.trustedDeviceOption');
     }
 
     /**

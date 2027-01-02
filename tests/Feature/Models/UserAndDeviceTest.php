@@ -85,7 +85,8 @@ class UserAndDeviceTest extends TestCase
         $this->assertSame($device->refresh_token, $stored->refresh_token);
         $this->assertSame('Firefox', $stored->type()->displayName());
         $this->assertFalse($stored->isMobile());
-        $this->assertSame(['creationDate', 'id', 'identifier', 'isTrusted', 'name', 'object', 'type'], array_keys($stored->toApi()));
+        $this->assertSame(['creationDate', 'encryptedPublicKey', 'encryptedUserKey', 'id', 'identifier', 'isTrusted', 'lastActivityDate', 'name', 'object', 'type'],
+            array_keys($stored->toApi()));
 
         $before = $stored->updated_at;
         $stored->twofactor_remember = 'remember-me';

@@ -21,6 +21,7 @@ use App\Http\Controllers\TwoFactor\ProtectedActionsController;
 use App\Http\Controllers\TwoFactor\TwoFactorController;
 use App\Http\Controllers\TwoFactor\WebauthnController;
 use App\Http\Controllers\TwoFactor\YubikeyController;
+use App\Http\Controllers\WebauthnLoginController;
 use App\Http\Controllers\WebController;
 use Illuminate\Support\Facades\Route;
 
@@ -58,7 +59,6 @@ Route::prefix('/api')->group(function (): void {
     Route::get('/version', [CoreController::class, 'version'])->name('core::version');
     Route::get('/config', [CoreController::class, 'config'])->name('core::config');
     Route::get('/hibp/breach', [CoreController::class, 'hibpBreach'])->name('core::hibp_breach');
-    Route::get('/webauthn', [CoreController::class, 'getApiWebauthn'])->name('core::get_api_webauthn');
     Route::get('/settings/domains', [CoreController::class, 'getSettingsDomains'])->name('core::get_settings_domains');
     Route::post('/settings/domains', [CoreController::class, 'postSettingsDomains'])->name('core::post_settings_domains');
     Route::put('/settings/domains', [CoreController::class, 'postSettingsDomains'])->name('core::put_settings_domains');
@@ -97,6 +97,9 @@ Route::prefix('/api')->group(function (): void {
     Route::put('/devices/identifier/{deviceId}/token', [AccountsController::class, 'putDeviceToken'])->name('core::accounts::put_device_token');
     Route::put('/devices/identifier/{deviceId}/clear-token', [AccountsController::class, 'putClearDeviceToken'])->name('core::accounts::put_clear_device_token');
     Route::post('/devices/identifier/{deviceId}/clear-token', [AccountsController::class, 'putClearDeviceToken'])->name('core::accounts::post_clear_device_token');
+    Route::post('/devices/lost-trust', [AccountsController::class, 'postDeviceLostTrust'])->name('core::accounts::post_device_lost_trust');
+    Route::post('/devices/untrust', [AccountsController::class, 'postDevicesUntrust'])->name('core::accounts::post_devices_untrust');
+    Route::put('/devices/{deviceId}/keys', [AccountsController::class, 'putDeviceKeys'])->name('core::accounts::put_device_keys');
     Route::get('/tasks', [AccountsController::class, 'getTasks'])->name('core::accounts::get_tasks');
     Route::post('/auth-requests', [AccountsController::class, 'postAuthRequest'])->name('core::accounts::post_auth_request');
     Route::get('/auth-requests/pending', [AccountsController::class, 'getAuthRequestsPending'])->name('core::accounts::get_auth_requests_pending');
@@ -189,6 +192,14 @@ Route::prefix('/api')->group(function (): void {
     Route::post('/emergency-access/{emerId}/password', [EmergencyAccessController::class, 'passwordEmergencyAccess'])->name('core::emergency_access::password_emergency_access');
     Route::post('/emergency-access/{emerId}/view', [EmergencyAccessController::class, 'viewEmergencyAccess'])->name('core::emergency_access::view_emergency_access');
     Route::get('/emergency-access/{emerId}/policies', [EmergencyAccessController::class, 'policiesEmergencyAccess'])->name('core::emergency_access::policies_emergency_access');
+
+    // core::webauthn_login
+    Route::get('/webauthn', [WebauthnLoginController::class, 'getApiWebauthn'])->name('core::webauthn_login::get_api_webauthn');
+    Route::post('/webauthn/attestation-options', [WebauthnLoginController::class, 'postAttestationOptions'])->name('core::webauthn_login::post_attestation_options');
+    Route::post('/webauthn/assertion-options', [WebauthnLoginController::class, 'postAssertionOptions'])->name('core::webauthn_login::post_assertion_options');
+    Route::post('/webauthn', [WebauthnLoginController::class, 'postCredential'])->name('core::webauthn_login::post_credential');
+    Route::put('/webauthn', [WebauthnLoginController::class, 'putCredential'])->name('core::webauthn_login::put_credential');
+    Route::post('/webauthn/{id}/delete', [WebauthnLoginController::class, 'deleteCredential'])->name('core::webauthn_login::delete_credential');
 
     // core::sends
     Route::get('/sends', [SendsController::class, 'getSends'])->name('core::sends::get_sends');
@@ -335,6 +346,8 @@ Route::prefix('/identity')->group(function (): void {
     Route::post('/accounts/register/verification-email-clicked', [IdentityController::class, 'registerVerificationEmailClicked'])
         ->name('identity::register_verification_email_clicked');
     Route::post('/accounts/register/finish', [IdentityController::class, 'registerFinish'])->name('identity::register_finish');
+    Route::get('/accounts/webauthn/assertion-options', [IdentityController::class, 'getWebauthnLoginAssertionOptions'])
+        ->name('identity::get_webauthn_login_assertion_options');
     Route::get('/sso/prevalidate', [IdentityController::class, 'prevalidate'])->name('identity::prevalidate');
     // Both oidcsignin and oidcsignin_error.
     Route::get('/connect/oidc-signin', [IdentityController::class, 'oidcSignin'])->name('identity::oidcsignin');

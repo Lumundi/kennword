@@ -43,6 +43,7 @@ use App\Models\User;
 use App\Notifications\Notify;
 use App\Support\CheckedInt;
 use App\Support\Dates;
+use App\Support\EscapeDebug;
 use App\Support\Push;
 use App\Support\Random;
 use App\Support\RateLimiter;
@@ -1086,18 +1087,7 @@ final readonly class AccountsController
         $devices = [];
         foreach (Device::findByUser($headers->user->uuid) as $device) {
             $pending = AuthRequest::findByUserAndRequestedDevice($headers->user->uuid, $device->uuid);
-            $devices[] = Json::sorted([
-                'id' => $device->uuid,
-                'name' => $device->name,
-                'type' => $device->atype,
-                'identifier' => $device->uuid,
-                'creationDate' => Dates::format($device->created_at),
-                'devicePendingAuthRequest' => $pending?->toApiForPendingDevice(),
-                'isTrusted' => false,
-                'encryptedPublicKey' => null,
-                'encryptedUserKey' => null,
-                'object' => 'device',
-            ]);
+            $devices[] = $device->toApiWithAuthRequest($pending);
         }
 
         return Json::response(Json::sorted(['data' => $devices, 'continuationToken' => null, 'object' => 'list']));
@@ -1151,6 +1141,68 @@ final readonly class AccountsController
         if ($device !== null) {
             Device::clearPushTokenByUuid($deviceId);
             Push::unregisterDevice($device->push_uuid);
+        }
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * PUT /api/devices/{device_id}/keys: the device that asks becomes a
+     * trusted one, which unlocks the vault with a key of its own.
+     */
+    public function putDeviceKeys(Headers $headers, Request $request, string $deviceId): Response
+    {
+        $body = Body::json($request);
+        $userKey = $body->string('encryptedUserKey', 'EncryptedUserKey');
+        $publicKey = $body->string('encryptedPublicKey', 'EncryptedPublicKey');
+        $privateKey = $body->string('encryptedPrivateKey', 'EncryptedPrivateKey');
+
+        $device = $headers->device;
+        if ($device->uuid !== $deviceId) {
+            throw ApiError::message('No device found');
+        }
+        foreach (['encryptedUserKey' => [$userKey, 52], 'encryptedPublicKey' => [$publicKey, 52], 'encryptedPrivateKey' => [$privateKey, 3]] as $name => [$value, $length]) {
+            if (mb_strlen($value) < $length) {
+                throw ApiError::message("Unprocessable request: the length of {$name} must be at least {$length}", 422);
+            }
+        }
+
+        $device->encrypted_user_key = $userKey;
+        $device->encrypted_public_key = $publicKey;
+        $device->encrypted_private_key = $privateKey;
+        $device->save();
+
+        return Json::response($device->toApi());
+    }
+
+    /**
+     * POST /api/devices/lost-trust: the device that asks still holds a device
+     * key, but got no keys for it from us.
+     */
+    public function postDeviceLostTrust(Headers $headers): EmptyResponse
+    {
+        $device = $headers->device;
+        logger()->warning("Device {$device->uuid} ({$device->type()->displayName()}) of user {$headers->user->uuid} still holds a device key, but has no trusted device keys on the server");
+        // Make sure of it.
+        if ($device->loseTrust()) {
+            $device->save();
+        }
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * POST /api/devices/untrust: the user's devices that are no longer trusted.
+     */
+    public function postDevicesUntrust(Headers $headers, Request $request): EmptyResponse
+    {
+        foreach (Body::json($request)->stringList('devices') as $deviceId) {
+            $device = Device::findByUuidAndUser($deviceId, $headers->user->uuid);
+            if ($device === null) {
+                logger()->warning('Cannot find device '.EscapeDebug::of($deviceId)." of user {$headers->user->email} to untrust");
+            } elseif ($device->loseTrust()) {
+                $device->save();
+            }
         }
 
         return new EmptyResponse;

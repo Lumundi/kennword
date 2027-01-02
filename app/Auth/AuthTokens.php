@@ -86,8 +86,8 @@ final readonly class AuthTokens
             $method === AuthMethod::Sso && $sso && $config->bool('sso_auth_only_not_session') => self::new($device, $user, $method, $clientId, $jwt),
             $method === AuthMethod::Sso && $sso => (new Sso($config, $jwt))->exchangeRefreshToken($device, $user, $clientId, $claims),
             $method === AuthMethod::Sso => throw ApiError::message('SSO is now disabled, Login again using email and master password'),
-            $method === AuthMethod::Password && $sso && $config->bool('sso_only') => throw ApiError::message('SSO is now required, Login again'),
-            $method === AuthMethod::Password => self::new($device, $user, $method, $clientId, $jwt),
+            in_array($method, [AuthMethod::Password, AuthMethod::Webauthn], true) && $sso && $config->bool('sso_only') => throw ApiError::message('SSO is now required, Login again'),
+            $method === AuthMethod::Password || $method === AuthMethod::Webauthn => self::new($device, $user, $method, $clientId, $jwt),
             default => throw ApiError::message('Invalid auth method, cannot refresh token'),
         };
 

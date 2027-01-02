@@ -14,13 +14,14 @@ enum AuthMethod: string
     case Password = 'password';
     case Sso = 'sso';
     case UserApiKey = 'userapikey';
+    case Webauthn = 'webauthn';
 
     public function scope(): string
     {
         return match ($this) {
             self::OrgApiKey => 'api.organization',
             self::UserApiKey => 'api',
-            self::Password, self::Sso => 'api offline_access',
+            self::Password, self::Sso, self::Webauthn => 'api offline_access',
         };
     }
 

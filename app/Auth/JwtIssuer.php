@@ -22,4 +22,6 @@ enum JwtIssuer: string
     case TwoFactorAuth = 'api.2fa';
     // sso::SSO_JWT_ISSUER, of the token GET /identity/sso/prevalidate hands out.
     case Sso = 'sso';
+    // The state of a passkey ceremony, which the client keeps.
+    case Webauthn = 'webauthn';
 }

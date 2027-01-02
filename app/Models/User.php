@@ -351,6 +351,7 @@ final class User extends Model
         Device::deleteAllByUser($this->uuid);
         TwoFactor::deleteAllByUser($this->uuid);
         self::deleteRowsOf('twofactor_incomplete', $this->uuid, 'Error in twofactor_incomplete::delete_all_by_user()');
+        WebauthnCredential::deleteAllByUser($this->uuid);
         Invitation::take($this->email);
 
         try {

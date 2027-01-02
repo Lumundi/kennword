@@ -27,6 +27,9 @@ use Illuminate\Database\QueryException;
  * @property string $refresh_token
  * @property ?string $twofactor_remember
  * @property ?string $push_uuid
+ * @property ?string $encrypted_private_key Of a trusted device: its private key, wrapped by the device key
+ * @property ?string $encrypted_public_key Its public key, wrapped by the user key
+ * @property ?string $encrypted_user_key The user key, wrapped by its public key
  */
 final class Device extends Model
 {
@@ -58,6 +61,9 @@ final class Device extends Model
             'refresh_token' => self::generateRefreshToken(),
             'twofactor_remember' => null,
             'push_uuid' => Random::uuid(),
+            'encrypted_private_key' => null,
+            'encrypted_public_key' => null,
+            'encrypted_user_key' => null,
         ]);
     }
 
@@ -82,9 +88,83 @@ final class Device extends Model
             'type' => $this->atype,
             'identifier' => $this->uuid,
             'creationDate' => Dates::format($this->created_at),
-            'isTrusted' => false,
+            'lastActivityDate' => $this->lastActivityDate(),
+            'isTrusted' => $this->isTrusted(),
+            'encryptedUserKey' => self::encString($this->encrypted_user_key),
+            'encryptedPublicKey' => self::encString($this->encrypted_public_key),
             'object' => 'device',
         ]);
+    }
+
+    /**
+     * DeviceWithAuthRequest::to_json: with the login request waiting on the device.
+     *
+     * @return array<string, mixed>
+     */
+    public function toApiWithAuthRequest(?AuthRequest $pending): array
+    {
+        return Json::sorted([...$this->toApi(), 'devicePendingAuthRequest' => $pending?->toApiForPendingDevice()]);
+    }
+
+    /**
+     * updated_at is set at every login and token refresh.
+     */
+    public function lastActivityDate(): string
+    {
+        return Dates::format($this->updated_at);
+    }
+
+    /**
+     * Whether the device can unlock the vault with its own key.
+     */
+    public function isTrusted(): bool
+    {
+        return $this->encrypted_user_key !== null && $this->encrypted_public_key !== null && $this->encrypted_private_key !== null;
+    }
+
+    /**
+     * Forget the keys; whether the device was trusted, and so has to be saved.
+     */
+    public function loseTrust(): bool
+    {
+        $trusted = $this->isTrusted();
+        $this->encrypted_private_key = null;
+        $this->encrypted_public_key = null;
+        $this->encrypted_user_key = null;
+
+        return $trusted;
+    }
+
+    /**
+     * The keys of a trusted device in a rotation (get_key_rotation_data).
+     *
+     * @return array<string, mixed>
+     */
+    public function toRotationKeyData(): array
+    {
+        return Json::sorted([
+            'id' => $this->uuid,
+            'encryptedPublicKey' => $this->encrypted_public_key,
+            'encryptedUserKey' => $this->encrypted_user_key,
+            'object' => 'trustedDeviceKeyData',
+        ]);
+    }
+
+    /**
+     * After a key rotation. The private key stays: the device key wraps it.
+     *
+     * @throws ApiError
+     */
+    public function rotateTrustedKeys(string $encryptedUserKey, string $encryptedPublicKey): void
+    {
+        $this->encrypted_user_key = $encryptedUserKey;
+        $this->encrypted_public_key = $encryptedPublicKey;
+        $this->save();
+    }
+
+    private static function encString(?string $value): ?string
+    {
+        return $value === '' ? null : $value;
     }
 
     /**
@@ -139,7 +219,16 @@ final class Device extends Model
 
     public function isMobile(): bool
     {
-        return in_array($this->type(), [DeviceType::Android, DeviceType::Ios], true);
+        return in_array($this->type(), [DeviceType::Android, DeviceType::Ios, DeviceType::AndroidAmazon], true);
+    }
+
+    /**
+     * Browsers, extensions, desktop and mobile apps can approve the login of
+     * a device that is not trusted yet; the CLI, the SDK and servers cannot.
+     */
+    public function canApproveTrustedLogin(): bool
+    {
+        return ! $this->isCli() && ! in_array($this->type(), [DeviceType::Sdk, DeviceType::Server], true);
     }
 
     /**
@@ -179,6 +268,16 @@ final class Device extends Model
     public static function findByUser(string $userUuid): Collection
     {
         return self::query()->where('user_uuid', $userUuid)->get();
+    }
+
+    /**
+     * The devices whose keys a rotation has to include.
+     *
+     * @return Collection<int, self>
+     */
+    public static function findTrustedByUser(string $userUuid): Collection
+    {
+        return self::findByUser($userUuid)->filter(static fn (self $device): bool => $device->isTrusted())->values();
     }
 
     public static function findByUuid(string $uuid): ?self

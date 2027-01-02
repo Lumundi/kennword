@@ -56,7 +56,7 @@ class LoginTest extends TestCase
             ->assertJsonPath('scope', 'api offline_access')
             ->assertJsonPath('Key', 'user-key')
             ->assertJsonPath('MasterPasswordPolicy', ['Object' => 'masterPasswordPolicy'])
-            ->assertJsonPath('UserDecryptionOptions.MasterPasswordUnlock.Salt', 'judy@example.com');
+            ->assertJsonPath('UserDecryptionOptions.masterPasswordUnlock.salt', 'judy@example.com');
 
         // Computed after the token, so a second may have passed.
         $this->assertContains($response->json('expires_in'), [7199, 7200]);

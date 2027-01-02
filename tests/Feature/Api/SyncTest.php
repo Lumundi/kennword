@@ -68,13 +68,15 @@ class SyncTest extends TestCase
             ->assertJsonCount(count($globals), 'domains.globalEquivalentDomains')
             ->assertJsonPath('domains.globalEquivalentDomains.0', ['domains' => ['youtube.com', 'google.com', 'gmail.com'], 'excluded' => false, 'type' => 0])
             ->assertJsonPath('userDecryption', [
+                'hasMasterPassword' => true,
                 'masterPasswordUnlock' => [
+                    'containedKeyId' => null,
                     'kdf' => ['iterations' => 600000, 'kdfType' => 0, 'memory' => null, 'parallelism' => null],
                     'masterKeyEncryptedUserKey' => 'user-key',
                     'masterKeyWrappedUserKey' => 'user-key',
                     'salt' => 'sync@example.com',
                 ],
-                'userKeyId' => null,
+                'object' => 'userDecryptionOptions',
             ]);
     }
 
