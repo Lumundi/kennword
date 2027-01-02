@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Models\UserSignatureKeyPair;
 use App\Support\Dates;
 use App\Support\Random;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Attributes\Parity;
@@ -234,6 +235,13 @@ class KeyRotationTest extends TestCase
             ->assertStatus(400)->assertJsonPath('message', 'Changing the asymmetric keypair is not possible during key rotation');
         $this->postJson(self::ROTATE_WITH_PASSWORD, [...$body, 'accountKeys' => [...$body['accountKeys'], 'userKeyEncryptedAccountPrivateKey' => '7.x']], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'The provided account private key was not wrapped with AES-256-CBC-HMAC');
+        foreach ([
+            'deviceKeyUnlockData' => 'All existing trusted device keys must be included in the rotation',
+            'passkeyUnlockData' => 'All existing webauthn prf keys must be included in the rotation.',
+        ] as $name => $message) {
+            $this->postJson(self::ROTATE_WITH_PASSWORD, [...$body, 'accountUnlockData' => [...$body['accountUnlockData'], $name => []]], $this->auth)
+                ->assertStatus(400)->assertJsonPath('message', $message);
+        }
         $this->assertNothingChanged();
 
         $this->postJson(self::ROTATE_WITH_PASSWORD, $body, $this->auth)->assertStatus(200);
@@ -283,12 +291,43 @@ class KeyRotationTest extends TestCase
         $this->assertSame('2.folder', Folder::query()->where('uuid', $this->folder->uuid)->value('name'));
         $this->assertSame('2.cipher', Cipher::findByUuid($this->cipher->uuid)?->name);
         $this->assertSame('4.access', EmergencyAccess::query()->where('uuid', $this->access->uuid)->value('key_encrypted'));
+        $this->assertSame('4.reset', Membership::findByUuid($this->member->uuid)?->reset_password_key);
+        $this->assertSame('2.send-key', Send::findByUuid($this->send->uuid)?->akey);
+        $this->assertSame([['4.device-user', '2.device-public']], $this->deviceKeys());
+        $this->assertSame([['4.passkey-user', '2.passkey-public']], $this->passkeyKeys());
         $user = User::findByUuid($this->user->uuid);
         $this->assertSame(['2.user-key', '2.private', null], [$user?->akey, $user?->private_key, $user?->signed_public_key]);
     }
 
+    /**
+     * The keys of every device of the user that has any.
+     *
+     * @return list<array{mixed, mixed}>
+     */
+    private function deviceKeys(): array
+    {
+        return array_values(DB::table('devices')->where('user_uuid', $this->user->uuid)
+            ->where(static fn (Builder $query) => $query->whereNotNull('encrypted_user_key')->orWhereNotNull('encrypted_public_key'))
+            ->get()->map(static fn (object $row): array => [$row->encrypted_user_key ?? null, $row->encrypted_public_key ?? null])->all());
+    }
+
+    /**
+     * The keys of every passkey of the user that has any.
+     *
+     * @return list<array{mixed, mixed}>
+     */
+    private function passkeyKeys(): array
+    {
+        return array_values(DB::table('webauthn_credentials')->where('user_uuid', $this->user->uuid)
+            ->where(static fn (Builder $query) => $query->whereNotNull('encrypted_user_key')->orWhereNotNull('encrypted_public_key'))
+            ->get()->map(static fn (object $row): array => [$row->encrypted_user_key ?? null, $row->encrypted_public_key ?? null])->all());
+    }
+
     private function assertDataRotated(): void
     {
+        // Nothing that unlocks the vault keeps a key of the old user key.
+        $this->assertSame([['4.new-device', '2.new-device']], $this->deviceKeys());
+        $this->assertSame([[self::RSA_KEY, '7.cGFzc2tleQ==']], $this->passkeyKeys());
         $this->assertSame('2.new-folder', Folder::query()->where('uuid', $this->folder->uuid)->value('name'));
         $cipher = Cipher::findByUuid($this->cipher->uuid);
         $this->assertSame(['2.new-cipher', $this->user->uuid], [$cipher?->name, $cipher?->user_uuid]);

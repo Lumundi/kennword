@@ -2,6 +2,7 @@
 
 namespace App\Http\Data;
 
+use App\Auth\PasskeyLogin;
 use App\Http\ApiError;
 use App\Http\HttpStatus;
 
@@ -61,11 +62,7 @@ final readonly class KeyRotationData
                 'organizationId' => $f->string('organizationId'),
                 'resetPasswordKey' => $f->optionalString('resetPasswordKey'),
             ], $unlock->objectList('organizationAccountRecoveryUnlockData')),
-            passkeys: array_map(static fn (Fields $f): array => [
-                'id' => $f->string('id'),
-                'encryptedUserKey' => $f->optionalString('encryptedUserKey'),
-                'encryptedPublicKey' => $f->optionalString('encryptedPublicKey'),
-            ], $unlock->objectList('passkeyUnlockData')),
+            passkeys: PasskeyLogin::unlockData($unlock->objectList('passkeyUnlockData')),
             devices: array_map(static fn (Fields $f): array => [
                 'deviceId' => $f->string('deviceId'),
                 'encryptedUserKey' => $f->string('encryptedUserKey'),

@@ -12,6 +12,7 @@ use Tests\Differential\LoginTest;
 use Tests\Differential\PasskeyTest;
 use Tests\Differential\Server;
 use Tests\Differential\TwoFactorTest;
+use Tests\Support\EncryptionFixtures;
 use Tests\Support\SoftwareAuthenticator;
 
 /**
@@ -71,8 +72,11 @@ class MigrationTest extends TestCase
     {
         // Users with each kind of KDF settings.
         $this->register('owner', ['kdf' => 0, 'kdfIterations' => 600000]);
-        $this->register('member', ['kdf' => 0, 'kdfIterations' => 350000]);
+        $this->register('member', ['kdf' => 0, 'kdfIterations' => 650000]);
         $this->register('argon', ['kdf' => 1, 'kdfIterations' => 3, 'kdfMemory' => 64, 'kdfParallelism' => 4]);
+        // One with V2 encryption, whose ciphers are blobs.
+        $this->register('vera', EncryptionFixtures::masterPassword('vera@example.com'), ['accountKeys' => EncryptionFixtures::v2Keys()]);
+        $this->installation->set('cipher.blob', $this->ok($this->post('vera', '/api/ciphers', ['type' => 1, 'data' => self::blob('filled'), 'key' => '7.cipher-key']))->jsonString('id'));
 
         // Folders and ciphers of every type, with what they may hold.
         $work = $this->ok($this->post('owner', '/api/folders', ['name' => '2.work']))->jsonString('id');
@@ -236,6 +240,19 @@ class MigrationTest extends TestCase
             'secureNote' => ['type' => 0]], 'collectionIds' => [$third]]));
         $this->installation->set('org.key', $this->ok($this->post('owner', "/api/organizations/{$org}/rotate-api-key", ['masterPasswordHash' => $this->password('owner')]))->jsonString('apiKey'));
 
+        $this->ok($this->post('owner', "/api/organizations/{$org}/keys/organization-key-id", ['organizationKeyId' => EncryptionFixtures::KEY_ID]));
+
+        // A rotation of a V2 account, whose session goes on.
+        $unlock = EncryptionFixtures::masterPassword('vera@example.com', key: '7.bmV4dA==', keyId: EncryptionFixtures::NEW_KEY_ID)['masterPasswordUnlock'];
+        $this->ok($this->post('vera', '/api/accounts/key-management/rotate-user-keys', [
+            'wrappedAccountCryptographicState' => EncryptionFixtures::v2Keys('7.bmV4dA==', '7.bmV4dA=='),
+            'unlockData' => ['emergencyAccessUnlockData' => [], 'organizationAccountRecoveryUnlockData' => [], 'passkeyUnlockData' => [], 'deviceKeyUnlockData' => []],
+            'accountData' => ['ciphers' => [['id' => $this->installation->string('cipher.blob'), 'type' => 1, 'data' => self::blob('rotated'), 'key' => '7.cipher-key']], 'folders' => [], 'sends' => []],
+            'unlockMethodData' => ['unlockMethod' => 1, 'masterPasswordUnlockData' => $unlock],
+            'oldUserKeyId' => EncryptionFixtures::KEY_ID,
+            'newUserKeyId' => EncryptionFixtures::NEW_KEY_ID,
+        ]));
+
         // Accounts: new KDF settings and password, a new API key, two-factor methods, emergency access.
         $this->changeKdf('member', ['kdf' => 1, 'kdfIterations' => 4, 'kdfMemory' => 32, 'kdfParallelism' => 2], 'member-hash-2');
         $this->ok($this->post('argon', '/api/accounts/password', ['masterPasswordHash' => $this->password('argon'), 'newMasterPasswordHash' => 'argon-hash-2', 'key' => 'argon-key-2']));
@@ -343,7 +360,7 @@ class MigrationTest extends TestCase
     {
         $views = [];
         $org = $this->installation->string('org');
-        foreach (['owner', 'member', 'argon'] as $user) {
+        foreach (['owner', 'member', 'argon', 'vera'] as $user) {
             $views["{$user} sync"] = $this->get($user, '/api/sync?excludeDomains=true');
             $views["{$user} devices"] = $this->get($user, '/api/devices');
             $views["{$user} passkeys"] = $this->get($user, '/api/webauthn');
@@ -427,16 +444,21 @@ class MigrationTest extends TestCase
         $this->assertSame(array_intersect_key($expected, array_flip($differing)), array_intersect_key($actual, array_flip($differing)), "Views {$label}");
     }
 
+    private static function blob(string $contents): string
+    {
+        return '{"format_version":1,"sealed":"'.$contents.'"}';
+    }
+
     /**
-     * @param  array<string, int|string>  $kdf
+     * @param  array<string, mixed>  $password  The KDF settings, or the master password in the current format
+     * @param  array<string, mixed>|null  $keys
      */
-    private function register(string $user, array $kdf): void
+    private function register(string $user, array $password, ?array $keys = null): void
     {
         $email = "{$user}@example.com";
         $token = $this->server->json('POST', '/identity/accounts/register/send-verification-email', ['email' => $email], ['Accept' => 'application/json'])->json();
-        $this->ok($this->server->json('POST', '/identity/accounts/register/finish', ['email' => $email, 'emailVerificationToken' => $token, ...$kdf,
-            'masterPasswordHash' => 'client-hash', 'masterPasswordHint' => "hint of {$user}", 'key' => "{$user}-key",
-            'keys' => ['encryptedPrivateKey' => "{$user}-private-key", 'publicKey' => "{$user}-public-key"]]), 200, "registration of {$user}");
+        $this->ok($this->server->json('POST', '/identity/accounts/register/finish', ['email' => $email, 'emailVerificationToken' => $token, 'masterPasswordHint' => "hint of {$user}", ...$password,
+            ...($keys ?? ['masterPasswordHash' => 'client-hash', 'key' => "{$user}-key", 'keys' => ['encryptedPrivateKey' => "{$user}-private-key", 'publicKey' => "{$user}-public-key"]])]), 200, "registration of {$user}");
         $this->installation->set("{$user}.email", $email);
         $this->installation->set("{$user}.password", 'client-hash');
         $this->ok($this->login($user), 200, "login of {$user}");

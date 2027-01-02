@@ -3,6 +3,7 @@
 namespace Tests\Differential;
 
 use Tests\Attributes\Parity;
+use Tests\Support\EncryptionFixtures;
 use Tests\Support\SoftwareAuthenticator;
 
 /**
@@ -143,6 +144,55 @@ class PasskeyTest extends DifferentialTestCase
                 'EncryptedPrivateKey' => $keys['encryptedPrivateKey']], $auth);
             $steps['lost trust'] = $server->send('POST', '/api/devices/lost-trust', $auth);
             $steps['devices at last'] = $server->send('GET', '/api/devices', $auth);
+
+            return $steps;
+        });
+    }
+
+    /**
+     * Both rotations of the user key need the keys of every passkey and
+     * device that unlocks the vault.
+     */
+    #[Parity('route:GET /api/accounts/key-management/key-rotation-data')]
+    #[Parity('route:POST /api/accounts/key-management/rotate-user-keys')]
+    #[Parity('route:POST /api/accounts/key-management/rotate-user-account-keys')]
+    public function test_key_rotation(): void
+    {
+        $this->assertSameFlows(function (Server $server): array {
+            $email = 'passkey-rotation@example.com';
+            [$auth] = CipherTest::session($server, $email);
+            $passkey = SoftwareAuthenticator::passkey();
+            $id = self::create($server, $auth, $server->json('POST', '/api/webauthn/attestation-options', self::PASSWORD, $auth), $passkey)->jsonString('id');
+            $server->json('PUT', '/api/devices/'.LoginTest::DEVICE.'/keys', ['encryptedUserKey' => '4.'.str_repeat('u', 50), 'encryptedPublicKey' => '2.'.str_repeat('p', 50), 'encryptedPrivateKey' => '2.x'], $auth);
+            $unlock = ['emergencyAccessUnlockData' => [], 'organizationAccountRecoveryUnlockData' => [],
+                'passkeyUnlockData' => [['id' => $id, 'encryptedUserKey' => self::rsa('rotated'), 'encryptedPublicKey' => self::symmetric('rotated')]],
+                'deviceKeyUnlockData' => [['deviceId' => LoginTest::DEVICE, 'encryptedUserKey' => '4.rotated', 'encryptedPublicKey' => '2.rotated']]];
+            $nothing = ['ciphers' => [], 'folders' => [], 'sends' => []];
+            $withPassword = static fn (array $unlock): array => ['accountData' => $nothing, 'oldMasterKeyAuthenticationHash' => 'client-hash',
+                'accountKeys' => ['userKeyEncryptedAccountPrivateKey' => '2.rotated', 'accountPublicKey' => 'public-key'],
+                'accountUnlockData' => [...$unlock, 'masterPasswordUnlockData' => ['kdfType' => 0, 'kdfIterations' => 600000, 'email' => $email,
+                    'masterKeyAuthenticationHash' => 'rotated-hash', 'masterKeyEncryptedUserKey' => '2.rotated']]];
+            $withoutPassword = static fn (array $unlock): array => ['accountData' => $nothing, 'wrappedAccountCryptographicState' => EncryptionFixtures::v2Keys(), 'unlockData' => $unlock,
+                'unlockMethodData' => ['unlockMethod' => 1, 'masterPasswordUnlockData' => ['salt' => $email, 'kdf' => ['kdfType' => 0, 'iterations' => 600000], 'masterKeyWrappedUserKey' => '7.a2V5']]];
+            $steps = [];
+
+            $steps['rotation data'] = $server->send('GET', '/api/accounts/key-management/key-rotation-data', $auth);
+            foreach (['rotate-user-account-keys' => $withPassword, 'rotate-user-keys' => $withoutPassword] as $route => $body) {
+                foreach ([
+                    'without the passkey' => ['passkeyUnlockData' => []],
+                    'without the device' => ['deviceKeyUnlockData' => []],
+                    'without a key for the passkey' => ['passkeyUnlockData' => [['id' => $id, 'encryptedUserKey' => self::rsa('rotated')]]],
+                    'with a bad key for the passkey' => ['passkeyUnlockData' => [['id' => $id, 'encryptedUserKey' => '2.x', 'encryptedPublicKey' => self::symmetric('rotated')]]],
+                ] as $name => $change) {
+                    $steps["{$route} {$name}"] = $server->json('POST', "/api/accounts/key-management/{$route}", $body([...$unlock, ...$change]), $auth);
+                }
+            }
+            $steps['rotation data unchanged'] = $server->send('GET', '/api/accounts/key-management/key-rotation-data', $auth);
+
+            $steps['rotation without a new password'] = $server->json('POST', '/api/accounts/key-management/rotate-user-keys', $withoutPassword($unlock), $auth);
+            $steps['rotation data afterwards'] = $server->send('GET', '/api/accounts/key-management/key-rotation-data', $auth);
+            $steps['passkey login afterwards'] = self::login($server, $passkey);
+            $steps['devices afterwards'] = $server->send('GET', '/api/devices', $auth);
 
             return $steps;
         });

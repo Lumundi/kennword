@@ -8,7 +8,6 @@ use App\Http\Data\CipherData;
 use App\Http\Data\KeyRotationData;
 use App\Http\Data\SendData;
 use App\Http\Json;
-use App\Models\Casts\NaiveDateTime;
 use App\Models\Cipher;
 use App\Models\Device;
 use App\Models\EmergencyAccess;
@@ -18,15 +17,13 @@ use App\Models\Organization;
 use App\Models\Send;
 use App\Models\User;
 use App\Models\UserSignatureKeyPair;
+use App\Models\WebauthnCredential;
 use App\Notifications\Notify;
-use App\Support\Dates;
 use App\Support\EncString;
 use App\Support\LogOutReason;
 use App\Support\UpdateType;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use stdClass;
 
 /**
  * The rotation of the user key (rotate_account in src/api/core/accounts.rs):
@@ -57,7 +54,7 @@ final readonly class KeyRotation
         $emergencyAccess = EmergencyAccess::findAllConfirmedByGrantorUuid($user->uuid)
             ->filter(static fn (EmergencyAccess $access): bool => $access->key_encrypted !== null)->keyBy('uuid');
         $memberships = Membership::findByUser($user->uuid)->filter(static fn (Membership $m): bool => $m->reset_password_key !== null)->keyBy('org_uuid');
-        $devices = self::trustedDevices($user->uuid);
+        $devices = Device::findTrustedByUser($user->uuid)->keyBy('uuid');
         $sends = Send::findByUser($user->uuid)->keyBy('uuid');
 
         // validate_rotation_data: whatever is left out would be unreadable afterwards.
@@ -107,7 +104,7 @@ final readonly class KeyRotation
             }
         }
 
-        $passkeys = self::validatePasskeys($user->uuid, $data->passkeys);
+        $passkeys = PasskeyLogin::validateRotation(WebauthnCredential::findByUser($user->uuid), $data->passkeys);
 
         // Saving's own checks, so that they cannot fail halfway.
         foreach ($personal as $cipherData) {
@@ -139,8 +136,13 @@ final readonly class KeyRotation
                 $membership->v2_upgrade_token = $upgradeToken;
                 $membership->save();
             }
-            self::rotatePasskeys($user->uuid, $passkeys);
-            self::rotateTrustedDevices($devices, $data->devices);
+            foreach ($passkeys as [$credential, $userKey, $publicKey]) {
+                $credential->rotateKeys($userKey, $publicKey);
+            }
+            // Of repeated entries the last counts.
+            foreach (array_column($data->devices, null, 'deviceId') as $deviceId => $deviceKeys) {
+                $devices->get($deviceId)?->rotateTrustedKeys($deviceKeys['encryptedUserKey'], $deviceKeys['encryptedPublicKey']);
+            }
             foreach ($data->sends as $sendData) {
                 $send = $sendData->id === null ? null : $sends->get($sendData->id);
                 if ($send !== null) {
@@ -215,13 +217,8 @@ final readonly class KeyRotation
         return Json::sorted([
             'organizationPasswordResetKeyData' => $organizations,
             'emergencyAccessKeyData' => $emergencyAccess,
-            'trustedDeviceKeyData' => self::trustedDevices($userUuid)->values()->map(static fn (Device $device): array => [
-                'id' => $device->uuid,
-                'encryptedPublicKey' => $device->getAttribute('encrypted_public_key'),
-                'encryptedUserKey' => $device->getAttribute('encrypted_user_key'),
-                'object' => 'trustedDeviceKeyData',
-            ])->all(),
-            'passkeyKeyData' => self::passkeyRotationData($userUuid),
+            'trustedDeviceKeyData' => Device::findTrustedByUser($userUuid)->map(static fn (Device $device): array => $device->toRotationKeyData())->all(),
+            'passkeyKeyData' => PasskeyLogin::rotationKeyData($userUuid),
             'object' => 'keyRotationData',
         ]);
     }
@@ -292,118 +289,6 @@ final readonly class KeyRotation
         $ids = array_map(static fn (int|string $id): string => (string) $id, $existing->keys()->all());
         if (array_diff($ids, array_filter($provided, is_string(...))) !== []) {
             throw ApiError::message("All existing {$what} must be included in the rotation");
-        }
-    }
-
-    /**
-     * The devices that hold the user key for trusted device encryption
-     * (Device::is_trusted).
-     *
-     * @return Collection<array-key, Device>
-     */
-    private static function trustedDevices(string $userUuid): Collection
-    {
-        return Device::findByUser($userUuid)->toBase()->filter(static fn (Device $device): bool => $device->getAttribute('encrypted_user_key') !== null
-            && $device->getAttribute('encrypted_public_key') !== null
-            && $device->getAttribute('encrypted_private_key') !== null)->keyBy('uuid');
-    }
-
-    /**
-     * @param  Collection<array-key, Device>  $devices
-     * @param  list<array{deviceId: string, encryptedUserKey: string, encryptedPublicKey: string}>  $unlockData
-     *
-     * @throws ApiError
-     */
-    private static function rotateTrustedDevices(Collection $devices, array $unlockData): void
-    {
-        // Of repeated entries the last counts.
-        foreach (array_column($unlockData, null, 'deviceId') as $deviceId => $keys) {
-            $device = $devices->get($deviceId);
-            if ($device !== null) {
-                $device->setAttribute('encrypted_public_key', $keys['encryptedPublicKey']);
-                $device->setAttribute('encrypted_user_key', $keys['encryptedUserKey']);
-                $device->save();
-            }
-        }
-    }
-
-    /**
-     * The passkeys that unlock the vault, those with an enabled PRF
-     * (WebauthnCredential::prf_status).
-     *
-     * @return Collection<array-key, stdClass>
-     */
-    private static function passkeys(string $userUuid): Collection
-    {
-        return DB::table('webauthn_credentials')->where('user_uuid', $userUuid)->where('supports_prf', true)
-            ->whereNotNull('encrypted_user_key')->whereNotNull('encrypted_public_key')->whereNotNull('encrypted_private_key')
-            ->get(['uuid', 'encrypted_user_key', 'encrypted_public_key']);
-    }
-
-    /**
-     * webauthn_login::rotation_key_data
-     *
-     * @return list<array<string, mixed>>
-     */
-    private static function passkeyRotationData(string $userUuid): array
-    {
-        return array_values(self::passkeys($userUuid)->map(static fn (stdClass $passkey): array => [
-            'id' => $passkey->uuid,
-            'encryptedPublicKey' => $passkey->encrypted_public_key,
-            'encryptedUserKey' => $passkey->encrypted_user_key,
-            'object' => 'passkeyKeyData',
-        ])->all());
-    }
-
-    /**
-     * webauthn_login::validate_rotation: every passkey that unlocks the vault
-     * needs both keys; returned by its id.
-     *
-     * @param  list<array{id: string, encryptedUserKey: ?string, encryptedPublicKey: ?string}>  $unlockData
-     * @return array<string, array{userKey: string, publicKey: string}>
-     *
-     * @throws ApiError
-     */
-    private static function validatePasskeys(string $userUuid, array $unlockData): array
-    {
-        $rotated = [];
-        foreach (self::passkeys($userUuid)->pluck('uuid') as $id) {
-            $keys = array_find($unlockData, static fn (array $keys): bool => $keys['id'] === $id)
-                ?? throw ApiError::message('All existing webauthn prf keys must be included in the rotation.');
-            $userKey = $keys['encryptedUserKey'] ?? throw ApiError::message('WebAuthn prf keys must have user-key during rotation.');
-            $publicKey = $keys['encryptedPublicKey'] ?? throw ApiError::message('WebAuthn prf keys must have public-key during rotation.');
-            if (! EncString::isValidRsa($userKey) || strlen($userKey) > 2000) {
-                throw ApiError::message('The field EncryptedUserKey is not a valid encrypted string.');
-            }
-            if (! EncString::isValidSymmetric($publicKey) || strlen($publicKey) > 2000) {
-                throw ApiError::message('The field EncryptedPublicKey is not a valid encrypted string.');
-            }
-            $rotated[$keys['id']] = ['userKey' => $userKey, 'publicKey' => $publicKey];
-        }
-
-        return $rotated;
-    }
-
-    /**
-     * WebauthnCredential::rotate_keys: only the keys, as a login may move the
-     * passkey's challenge time meanwhile.
-     *
-     * @param  array<string, array{userKey: string, publicKey: string}>  $passkeys
-     *
-     * @throws ApiError
-     */
-    private static function rotatePasskeys(string $userUuid, array $passkeys): void
-    {
-        foreach ($passkeys as $id => $keys) {
-            try {
-                DB::table('webauthn_credentials')->where('uuid', $id)->where('user_uuid', $userUuid)->update([
-                    'encrypted_user_key' => $keys['userKey'],
-                    'encrypted_public_key' => $keys['publicKey'],
-                    'updated_at' => NaiveDateTime::format(Dates::now()),
-                ]);
-            } catch (QueryException) {
-                throw ApiError::message('Error saving passkey');
-            }
         }
     }
 }
