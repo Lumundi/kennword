@@ -104,7 +104,7 @@ env DATA_FOLDER="${work}/mail-reference" "${mail_env[@]}" SMTP_PORT=2501 ROCKET_
 pids+=($!)
 # A fifth pair logs in with SSO at the fake OpenID provider (tests/Differential/SsoTest).
 sso_env=(SSO_ENABLED=true SSO_AUTHORITY=https://127.0.0.1:2503/oidc SSO_CLIENT_ID=vaultwarden SSO_CLIENT_SECRET="${sso_secret}"
-    SSO_SCOPES="email profile offline_access" SSL_CERT_FILE="${work}/ca.pem")
+    SSO_SCOPES="email profile offline_access" SSL_CERT_FILE="${work}/ca.pem" SSO_TRUSTED_DEVICE_ENCRYPTION=true)
 # This pair sends icons to an external service of its own (tests/Differential/IconsTest).
 sso_env+=('ICON_SERVICE=https://icons.example.net/{}/icon.png?size=32' ICON_REDIRECT_CODE=308)
 env DATA_FOLDER="${work}/sso-reference" "${sso_env[@]}" ROCKET_PORT=8004 "${binary}" > "${work}/sso-reference.log" 2>&1 &

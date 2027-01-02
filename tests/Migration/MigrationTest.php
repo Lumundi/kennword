@@ -9,6 +9,7 @@ use RuntimeException;
 use stdClass;
 use Tests\Differential\Exchange;
 use Tests\Differential\LoginTest;
+use Tests\Differential\PasskeyTest;
 use Tests\Differential\Server;
 use Tests\Differential\TwoFactorTest;
 use Tests\Support\SoftwareAuthenticator;
@@ -171,6 +172,10 @@ class MigrationTest extends TestCase
         $this->ok($this->put('owner', '/api/two-factor/email', [...$address, 'token' => $this->mailedCode('owner-2fa@example.com')]));
         $remembered = $this->ok($this->login('owner', ['two_factor_provider' => '0', 'two_factor_token' => $this->totp('owner'), 'two_factor_remember' => '1']));
         $this->installation->set('owner.remember', $remembered->jsonString('TwoFactorToken'));
+        $passkey = SoftwareAuthenticator::passkey();
+        $this->passkey('owner', $passkey);
+        $this->installation->set('owner.passkeys', [$passkey->export()]);
+        $this->trustDevice('owner');
         $this->authenticator('argon');
         $this->installation->set('argon.recovery', $this->ok($this->post('argon', '/api/two-factor/get-recover', ['masterPasswordHash' => $this->password('argon')]))->jsonString('code'));
 
@@ -241,6 +246,10 @@ class MigrationTest extends TestCase
         $key = new SoftwareAuthenticator;
         $this->securityKey('owner', $key, 2);
         $this->installation->push('owner.webauthn', $key->export());
+        $passkey = SoftwareAuthenticator::passkey();
+        $this->passkey('owner', $passkey);
+        $this->installation->push('owner.passkeys', $passkey->export());
+        $this->trustDevice('member');
         $takeover = $this->installation->string('emergency.takeover');
         $this->ok($this->post('argon', "/api/emergency-access/{$takeover}/accept", ['token' => $this->installation->string('emergency.takeover.token')]));
         $this->ok($this->post('owner', "/api/emergency-access/{$takeover}/confirm", ['key' => '4.takeover-key']));
@@ -290,6 +299,11 @@ class MigrationTest extends TestCase
             $this->ok($this->login('owner', ['two_factor_provider' => '7', 'two_factor_token' => $answer]), 200, 'security key');
         }
         $this->installation->set('owner.webauthn', array_map(static fn (SoftwareAuthenticator $key): array => $key->export(), $keys));
+        $passkeys = array_map(static fn (mixed $key): SoftwareAuthenticator => SoftwareAuthenticator::restore(is_array($key) ? $key : []), $this->installation->list('owner.passkeys'));
+        foreach ($passkeys as $passkey) {
+            $this->assertNotNull($this->ok(PasskeyTest::login($this->server, $passkey), 200, 'passkey')->json('UserDecryptionOptions.WebAuthnPrfOption'));
+        }
+        $this->installation->set('owner.passkeys', array_map(static fn (SoftwareAuthenticator $key): array => $key->export(), $passkeys));
         $this->ok($this->server->json('POST', '/api/two-factor/send-email-login', ['email' => $owner, 'masterPasswordHash' => $this->password('owner')]));
         $this->ok($this->login('owner', ['two_factor_provider' => '1', 'two_factor_token' => $this->mailedCode('owner-2fa@example.com')]), 200, 'mail');
 
@@ -332,6 +346,7 @@ class MigrationTest extends TestCase
         foreach (['owner', 'member', 'argon'] as $user) {
             $views["{$user} sync"] = $this->get($user, '/api/sync?excludeDomains=true');
             $views["{$user} devices"] = $this->get($user, '/api/devices');
+            $views["{$user} passkeys"] = $this->get($user, '/api/webauthn');
             $views["{$user} two-factor methods"] = $this->get($user, '/api/two-factor');
             $views["{$user} trusted emergency contacts"] = $this->get($user, '/api/emergency-access/trusted');
             $views["{$user} granted emergency access"] = $this->get($user, '/api/emergency-access/granted');
@@ -539,6 +554,21 @@ class MigrationTest extends TestCase
         $challenge = $this->ok($this->post($user, '/api/two-factor/get-webauthn-challenge', ['userVerificationToken' => $token]));
         $this->ok($this->post($user, '/api/two-factor/webauthn', ['id' => $id, 'name' => "Key {$id}", 'userVerificationToken' => $token,
             'deviceResponse' => $key->register(TwoFactorTest::options($challenge))]));
+    }
+
+    private function passkey(string $user, SoftwareAuthenticator $passkey): void
+    {
+        $creation = $this->ok($this->post($user, '/api/webauthn/attestation-options', ['masterPasswordHash' => $this->password($user)]));
+        $this->ok(PasskeyTest::create($this->server, $this->installation->auth($user), $creation, $passkey));
+    }
+
+    /**
+     * Keys for the user's device, as a client with trusted devices stores them.
+     */
+    private function trustDevice(string $user): void
+    {
+        $this->ok($this->put($user, '/api/devices/'.LoginTest::DEVICE.'/keys', ['encryptedUserKey' => '4.'.str_repeat('u', 50),
+            'encryptedPublicKey' => '2.'.str_repeat('p', 50), 'encryptedPrivateKey' => '2.private']));
     }
 
     /**

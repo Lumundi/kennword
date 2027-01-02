@@ -30,6 +30,7 @@ class SsoTest extends DifferentialTestCase
     #[Parity('config:SSO_CLIENT_SECRET')]
     #[Parity('config:SSO_SCOPES')]
     #[Parity('config:SSO_PKCE')]
+    #[Parity('config:SSO_TRUSTED_DEVICE_ENCRYPTION')]
     #[Parity('config:SSO_CALLBACK_PATH')]
     public function test_sign_up_log_in_and_refresh(): void
     {
@@ -53,7 +54,15 @@ class SsoTest extends DifferentialTestCase
                 'masterPasswordHash' => 'sso-hash', 'masterPasswordHint' => null, 'orgIdentifier' => '00000000-01DC-01DC-01DC-000000000000'], $auth);
 
             $code = self::ssoCode($server, $steps, 'log in again', ['email' => 'sso-alice@example.com']);
-            $steps['log in again login'] = self::login($server, $code);
+            $steps['log in again login'] = $login = self::login($server, $code);
+
+            // With a master password, the login offers to trust the device (SSO_TRUSTED_DEVICE_ENCRYPTION).
+            $auth = ['Authorization' => 'Bearer '.$login->jsonString('access_token'), 'Accept' => 'application/json'];
+            $steps['trust the device'] = $server->json('PUT', '/api/devices/'.self::DEVICE.'/keys', ['encryptedUserKey' => '4.'.str_repeat('u', 50),
+                'encryptedPublicKey' => '2.'.str_repeat('p', 50), 'encryptedPrivateKey' => '2.private'], $auth);
+            $steps['sync of a trusted device'] = $server->send('GET', '/api/sync?excludeDomains=true', $auth);
+            $code = self::ssoCode($server, $steps, 'log in trusted', ['email' => 'sso-alice@example.com']);
+            $steps['log in trusted login'] = self::login($server, $code);
 
             return $steps;
         });

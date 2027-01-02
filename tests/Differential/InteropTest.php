@@ -95,4 +95,32 @@ class InteropTest extends TestCase
             $this->assertSame(200, $answer->status, $answer->body);
         }
     }
+
+    /**
+     * A passkey created on one server logs in on both; each updates its
+     * counter and refuses an answer the other has seen.
+     */
+    #[DataProvider('directions')]
+    public function test_passkeys_work_on_both(string $registrar, string $user): void
+    {
+        $registering = new Server((string) getenv($registrar));
+        $using = new Server((string) getenv($user));
+        $auth = CipherTest::session($registering, 'interop-passkey-'.strtolower(substr($registrar, 10, 3)).'@example.com')[0];
+        $passkey = SoftwareAuthenticator::passkey();
+        $creation = $registering->json('POST', '/api/webauthn/attestation-options', ['masterPasswordHash' => 'client-hash'], $auth);
+        // The state token of one server works on the other.
+        $created = PasskeyTest::create($using, $auth, $creation, $passkey);
+        $this->assertSame(200, $created->status, $created->body);
+
+        foreach ([$using, $registering, $using] as $server) {
+            $login = PasskeyTest::login($server, $passkey);
+            $this->assertSame(200, $login->status, $login->body);
+        }
+
+        $request = $using->send('GET', '/identity/accounts/webauthn/assertion-options');
+        $fields = ['grant_type' => 'webauthn', 'token' => $request->jsonString('token'), 'device_response' => $passkey->assert(TwoFactorTest::options($request), counter: 50),
+            'scope' => 'api offline_access', 'client_id' => 'web', 'device_identifier' => LoginTest::DEVICE, 'device_name' => 'linux', 'device_type' => '25'];
+        $this->assertSame(200, $registering->form('/identity/connect/token', $fields)->status);
+        $this->assertSame(400, $using->form('/identity/connect/token', $fields)->status);
+    }
 }
