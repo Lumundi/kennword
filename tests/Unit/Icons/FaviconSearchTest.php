@@ -23,8 +23,12 @@ class FaviconSearchTest extends TestCase
             .'<link rel="apple-touch-icon-precomposed" href="https://cdn.example.net/touch.JPG">',
             [[10, 'https://example.com/favicon.png'], [30, 'https://example.com/dir/favicon.ico'], [20, 'https://cdn.example.net/touch.JPG']],
         ];
+        yield 'rel holds keywords in any case' => [
+            '<link rel="ICON" href="/upper.png"><link rel="fluid-icon" href="/fluid.png"><link rel="favicon" href="/f.png">',
+            [[10, 'https://example.com/upper.png'], [10, 'https://example.com/fluid.png'], [10, 'https://example.com/f.png']],
+        ];
         yield 'not icons' => [
-            '<link rel="mask-icon" href="/mask.svg"><link rel="ICON" href="/upper.png"><link rel="stylesheet" href="/a.css">'
+            '<link rel="mask-icon" href="/mask.svg"><link rel="icon mask-icon" href="/mask.png"><link rel="myicon" href="/my.png"><link rel="stylesheet" href="/a.css">'
             .'<link rel="icon"><link href="/no-rel.png">',
             [],
         ];
@@ -48,9 +52,17 @@ class FaviconSearchTest extends TestCase
             '<head><link rel=icon href=in.png></head><body><link rel=icon href=out.png>',
             [[10, 'https://example.com/dir/in.png']],
         ];
-        yield 'the body too without an end of head' => [
+        yield 'nor in the body without an end of head' => [
             '<head><link rel=icon href=in.png><body><link rel=icon href=body.png>',
-            [[10, 'https://example.com/dir/in.png'], [10, 'https://example.com/dir/body.png']],
+            [[10, 'https://example.com/dir/in.png']],
+        ];
+        yield 'nor in a frameset' => [
+            '<link rel=icon href=in.png><frameset><link rel=icon href=out.png>',
+            [[10, 'https://example.com/dir/in.png']],
+        ];
+        yield 'the extension is that of the path' => [
+            '<link rel=icon href="a.png?v=1.2">',
+            [[10, 'https://example.com/dir/a.png?v=1.2']],
         ];
         // CDATA is a bogus comment in HTML, up to the first ">".
         yield 'no links in text, scripts, comments and raw text' => [
@@ -84,29 +96,25 @@ class FaviconSearchTest extends TestCase
             '<link rel=icon href=before.png><base href="/assets/"><link rel=icon href=after.png>',
             [[10, 'https://example.com/assets/before.png'], [10, 'https://example.com/assets/after.png']],
         ];
-        yield 'each base resolves against the last' => [
-            '<base href="/a/"><base href="b/"><base><base href="http://[x"><link rel=icon href=x.png>',
-            [[10, 'https://example.com/a/b/x.png']],
+        yield 'only the first base counts' => [
+            '<base><base href="/a/"><base href="b/"><link rel=icon href=x.png>',
+            [[10, 'https://example.com/a/x.png']],
         ];
-        yield 'end tags count too' => [
+        yield 'a base that is no URL' => [
+            '<base href="http://[x"><base href="/b/"><link rel=icon href=x.png>',
+            [[10, 'https://example.com/dir/x.png']],
+        ];
+        yield 'a base without a host' => [
+            '<base href="javascript:alert(1)"><link rel=icon href=x.png>',
+            [[10, 'https://example.com/dir/x.png']],
+        ];
+        yield 'end tags do not count' => [
             '</base href="/e/"></link rel=icon href=end.png>',
-            [[10, 'https://example.com/e/end.png']],
-        ];
-        // The base leaves the emitter at its first href, before its second one has
-        // been read: that one stays pending and goes to the next link.
-        yield 'an attribute left over from an early base' => [
-            '<base href="/a/" href=/b/><link rel=icon href=x.png>',
-            [[30, 'https://example.com/b/']],
-        ];
-        // html5gum 0.9.0 (Vaultwarden 1.37.5) reads the end of an attribute name in the step
-        // that started it: a flagged base still takes the attribute, or leaves the next one pending.
-        yield 'a base flagged at a name that ends' => [
-            '<base href=/ rel><link rel=icon href=/b.png>',
-            [[10, 'https://example.com/b.png']],
-        ];
-        yield 'a base flagged before a further name' => [
-            '<base href=/ x rel><link rel=icon href=/b.png>',
             [],
+        ];
+        yield 'duplicate and further attributes of a base' => [
+            '<base href="/a/" href=/b/ x rel><link rel=icon href=x.png>',
+            [[10, 'https://example.com/a/x.png']],
         ];
         yield 'an href that is not UTF-8' => [
             "<link rel=icon href=\"\xFF.png\">",

@@ -68,7 +68,7 @@ final readonly class IconService
         }
         $this->save($path, $icon);
 
-        return [$icon, $type ?? 'x-icon'];
+        return [$icon, $type];
     }
 
     /**
@@ -106,21 +106,19 @@ final readonly class IconService
 
     /**
      * parse_sizes: the first two numbers of a sizes attribute like "32x32",
-     * or zeros. Numbers that do not fit a u16 are zero.
+     * or zeros, also when one of them does not fit a u16.
      *
      * @return array{int, int}
      */
     public static function parseSizes(string $sizes): array
     {
         // Rust's \d matches every Unicode digit, which u16::from_str then refuses.
-        if ($sizes === '' || ! mb_check_encoding($sizes, 'UTF-8') || preg_match('/(\p{Nd}+)\P{Nd}*(\p{Nd}+)/u', $sizes, $match) !== 1) {
+        if ($sizes === '' || ! mb_check_encoding($sizes, 'UTF-8') || preg_match('/(\p{Nd}+)\P{Nd}+(\p{Nd}+)/u', $sizes, $match) !== 1) {
             return [0, 0];
         }
-        $number = static fn (string $digits): int => preg_match('/^[0-9]+$/D', $digits) === 1 && (int) ltrim($digits, '0') <= 0xFFFF && strlen(ltrim($digits, '0')) <= 5
-            ? (int) $digits
-            : 0;
+        $fits = static fn (string $digits): bool => preg_match('/^[0-9]+$/D', $digits) === 1 && strlen(ltrim($digits, '0')) <= 5 && (int) $digits <= 0xFFFF;
 
-        return [$number($match[1]), $number($match[2])];
+        return $fits($match[1]) && $fits($match[2]) ? [(int) $match[1], (int) $match[2]] : [0, 0];
     }
 
     /**
@@ -136,9 +134,8 @@ final readonly class IconService
             str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a') => 'gif',
             strlen($bytes) >= 10 && str_starts_with($bytes, 'BM') && substr($bytes, 6, 4) === "\0\0\0\0" => 'bmp',
             str_starts_with($bytes, '<svg') => 'svg+xml',
-            // An SVG after an XML declaration: an svg tag within the first KB, which must be UTF-8.
-            str_starts_with($bytes, '<?xml') => mb_check_encoding($head = substr($bytes, 0, 1024), 'UTF-8')
-                && (str_contains($head, '<svg') || str_contains($head, '<SVG')) ? 'svg+xml' : null,
+            // An SVG after an XML declaration: an svg tag within the first KB.
+            str_starts_with($bytes, '<?xml') => stripos(substr($bytes, 0, 1024), '<svg') !== false ? 'svg+xml' : null,
             default => null,
         };
     }
@@ -202,21 +199,27 @@ final readonly class IconService
      */
     public static function faviconsInPage(string $html, Url $url): array
     {
-        $base = $url;
+        $baseHref = null;
         $tags = [];
         $tokenizer = new HtmlTokenizer($html);
         while (($token = $tokenizer->next()) !== null) {
             if ($token['name'] === 'link') {
                 $tags[] = $token['attributes'];
             } elseif ($token['name'] === 'base') {
-                $href = $token['attributes']['href'] ?? null;
-                if ($href !== null) {
-                    $href = self::utf8OrEmpty($href);
-                    Log::debug('Found base href: '.EscapeDebug::of($href));
-                    $base = Url::parse($href, $base) ?? $base;
-                }
-            } elseif ($token['name'] === 'head' && $token['closing']) {
+                // Only the first base counts.
+                $baseHref ??= $token['attributes']['href'] ?? null;
+            } elseif ($token['name'] === 'head' ? $token['closing'] : ! $token['closing']) {
+                // The end of head, or the start of body or frameset.
                 break;
+            }
+        }
+
+        $base = $url;
+        if ($baseHref !== null && mb_check_encoding($baseHref, 'UTF-8')) {
+            Log::debug('Found base href: '.EscapeDebug::of($baseHref));
+            $parsed = Url::parse($baseHref, $url);
+            if ($parsed !== null && ! in_array($parsed->getScheme(), ['data', 'javascript'], true)) {
+                $base = $parsed;
             }
         }
 
@@ -225,7 +228,8 @@ final readonly class IconService
             $href = isset($attributes['href']) ? Url::parse(self::utf8OrEmpty($attributes['href']), $base) : null;
             if ($href !== null) {
                 $full = $href->toAsciiString();
-                $icons[] = [self::priority($full, self::utf8OrEmpty($attributes['sizes'] ?? '')), $full];
+                // Only the path, so that a query like ?v=1 does not hide the extension.
+                $icons[] = [self::priority($href->getPath(), self::utf8OrEmpty($attributes['sizes'] ?? '')), $full];
             }
         }
 
@@ -234,9 +238,9 @@ final readonly class IconService
 
     /**
      * download_icon: the first of the five best candidates that is an
-     * image, and its type. A broken SVG gives an empty icon without a type.
+     * image, and its type.
      *
-     * @return array{string, ?string}
+     * @return array{string, string}
      *
      * @throws HttpRequestFailed
      */
@@ -245,71 +249,55 @@ final readonly class IconService
         [$icons, $referer] = $this->iconUrls($domain, $deadline);
         $icons = array_slice($icons, 0, 5);
 
-        $buffer = '';
-        $type = null;
         foreach ($icons as $index => [, $href]) {
             if (str_starts_with($href, 'data:image')) {
-                $body = DataUrl::process($href)?->decode();
-                if ($body === null) {
+                $buffer = DataUrl::process($href)?->decode();
+                if ($buffer === null) {
                     Log::debug('Extracted icon from data:image uri is invalid');
 
                     continue;
                 }
-                // Also check if the size is at least 67 bytes, which seems to be the smallest png I could create.
-                if (strlen($body) >= 67) {
-                    $type = self::iconType($body);
-                    if ($type === null) {
-                        Log::debug("Icon from {$domain} data:image uri, is not a valid image type");
-
-                        continue;
+                // The minimum size of an icon in a data URI.
+                if (strlen($buffer) < 67) {
+                    continue;
+                }
+            } else {
+                Log::debug("Trying {$href}");
+                try {
+                    $response = $this->fetch($href, $referer, $deadline);
+                } catch (HttpRequestFailed $failed) {
+                    // Make sure all icons are checked before returning an error, unless the host is blocked.
+                    if ($index === count($icons) - 1 || $failed instanceof BlockedHost) {
+                        throw $failed;
                     }
-                    Log::info("Extracted icon from data:image uri for {$domain}");
-                    $buffer = $body;
+                    Log::warning("Unable to download icon: {$failed->getMessage()}");
 
-                    break;
+                    continue;
                 }
-
-                continue;
+                // 5120KB/5MB for each icon max (Same as icons.bitwarden.net).
+                $buffer = $response->read(5120 * 1024);
             }
 
-            Log::debug("Trying {$href}");
-            try {
-                $response = $this->fetch($href, $referer, $deadline);
-            } catch (HttpRequestFailed $failed) {
-                // Make sure all icons are checked before returning an error, unless the host is blocked.
-                if ($index === count($icons) - 1 || $failed instanceof BlockedHost) {
-                    throw $failed;
-                }
-                Log::warning("Unable to download icon: {$failed->getMessage()}");
-
-                continue;
-            }
-            // 5120KB/5MB for each icon max (Same as icons.bitwarden.net).
-            $buffer = $response->read(5120 * 1024);
             $type = self::iconType($buffer);
             if ($type === null) {
-                $buffer = '';
-                Log::debug("Icon from {$href}, is not a valid image type");
+                Log::debug("Icon candidate for {$domain} is not a valid image type");
 
                 continue;
             }
-            Log::info("Downloaded icon from {$href}");
+            if ($type === 'svg+xml') {
+                $buffer = SvgFilter::filter($buffer);
+                if ($buffer === null || $buffer === '') {
+                    Log::debug("SVG icon candidate for {$domain} could not be sanitized");
 
-            break;
-        }
-
-        if ($buffer === '') {
-            throw new HttpRequestFailed("Empty response or unable find a valid icon for {$domain}");
-        }
-        if ($type === 'svg+xml') {
-            $sanitized = SvgFilter::filter($buffer);
-            if ($sanitized === null) {
-                return ['', null];
+                    continue;
+                }
             }
-            $buffer = $sanitized;
+            Log::info("Found valid icon for {$domain}");
+
+            return [$buffer, $type];
         }
 
-        return [$buffer, $type];
+        throw new HttpRequestFailed("Empty response or unable find a valid icon for {$domain}");
     }
 
     /**

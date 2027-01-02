@@ -36,10 +36,9 @@ class IconHeuristicsTest extends TestCase
         yield 'square' => ['64x64', [64, 64]];
         yield 'anything between' => ['x128 by 96', [128, 96]];
         yield 'the first pair' => [' 16x16 32x32 ', [16, 16]];
-        // Not (0, 0) as the comment on parse_sizes says: the regex splits the digits.
-        yield 'one number' => ['32', [3, 2]];
+        yield 'one number' => ['32', [0, 0]];
         yield 'one digit' => ['3', [0, 0]];
-        yield 'digits split like a regex does' => ['1616', [161, 6]];
+        yield 'one that is too large' => ['32x65536', [0, 0]];
         yield 'any' => ['any', [0, 0]];
         yield 'too large for a u16' => ['65536x65536', [0, 0]];
         yield 'leading zeros' => ['032x0032', [32, 32]];
@@ -75,7 +74,7 @@ class IconHeuristicsTest extends TestCase
         yield 'svg' => ['<svg xmlns="http://www.w3.org/2000/svg"/>', 'svg+xml'];
         yield 'svg after a declaration' => ['<?xml version="1.0"?><SVG/>', 'svg+xml'];
         yield 'svg too far down' => ['<?xml version="1.0"?>'.str_repeat(' ', 1024).'<svg/>', null];
-        yield 'not UTF-8 in the first KB' => ["<?xml version=\"1.0\"?>\xFF<svg/>", null];
+        yield 'not UTF-8 in the first KB' => ["<?xml version=\"1.0\"?>\xFF<sVg/>", 'svg+xml'];
         yield 'html' => ['<!DOCTYPE html>', null];
         yield 'empty' => ['', null];
     }

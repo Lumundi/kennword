@@ -45,7 +45,7 @@ final class Cached
     public static function ttl(Response $response, int $ttl, bool $immutable): Response
     {
         $response->headers->set('Cache-Control', $immutable ? "public, immutable, max-age={$ttl}" : "public, max-age={$ttl}");
-        $response->headers->set('Expires', gmdate('D, j M Y H:i:s', time() + $ttl).' GMT');
+        $response->headers->set('Expires', gmdate('D, d M Y H:i:s', time() + $ttl).' GMT');
 
         return $response;
     }

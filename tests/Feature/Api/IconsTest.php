@@ -59,11 +59,8 @@ class IconsTest extends TestCase
 
     public function test_failures_are_remembered(): void
     {
-        $fallback = file_get_contents(resource_path('vaultwarden/static/images/fallback-icon.png'));
-
-        $response = $this->get('/icons/example.com/icon.png')->assertStatus(200)->assertHeader('Content-Type', 'image/png')
-            ->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
-        $this->assertSame($fallback, $response->getContent());
+        $this->get('/icons/example.com/icon.png')->assertStatus(404)->assertContent('')->assertHeaderMissing('Content-Type')
+            ->assertHeader('Cache-Control', 'immutable, max-age=259200, public')->assertHeader('Expires');
         // HTTPS, HTTP, then with www. in front; then the default locations, the last failure counts.
         $this->assertSame([
             'https://example.com', 'http://example.com', 'https://www.example.com', 'http://www.example.com',
@@ -74,7 +71,7 @@ class IconsTest extends TestCase
 
         // Not tried again until ICON_CACHE_NEGTTL has passed; then the marker goes.
         $this->sites->answer('https://example.com', '')->answer('https://example.com/favicon.ico', "\0\0\1\0\1\0");
-        $this->assertSame($fallback, $this->get('/icons/example.com/icon.png')->getContent());
+        $this->get('/icons/example.com/icon.png')->assertStatus(404);
         $this->assertCount(8, $this->sites->requests);
 
         touch("{$this->cache}/example.com.png.miss", time() - 259_200);
@@ -90,7 +87,7 @@ class IconsTest extends TestCase
         $this->sites->delay = 600_000;
 
         $start = microtime(true);
-        $this->get('/icons/example.com/icon.png')->assertStatus(200)->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
+        $this->get('/icons/example.com/icon.png')->assertStatus(404)->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
         $this->assertLessThan(3.0, microtime(true) - $start);
         $this->assertLessThan(8, count($this->sites->requests));
         // Remembered like any failure, so the next request costs nothing.
@@ -119,7 +116,7 @@ class IconsTest extends TestCase
         }
         $this->sites->answer('https://example.com/4.png', 'not a png')->answer('https://example.com/5.jpg', "\xFF\xD8\xFF\xE0");
 
-        $this->get('/icons/example.com/icon.png')->assertHeader('Content-Type', 'image/png')
+        $this->get('/icons/example.com/icon.png')->assertStatus(404)
             ->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
         $this->assertNotContains('https://example.com/5.jpg', array_column($this->sites->requests, 0));
     }
@@ -140,15 +137,14 @@ class IconsTest extends TestCase
             ->answer('https://example.com/a.svg', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><path d="M0"/></svg>')
             ->answer('https://example.com/b.svg', '<svg xmlns="http://www.w3.org/2000/svg"><path></svg>');
 
-        // A broken SVG is an empty icon without a type, and is cached as such.
-        $broken = $this->get('/icons/example.com/icon.png')->assertHeader('Content-Type', 'image/x-icon')
-            ->assertHeader('Cache-Control', 'immutable, max-age=2592000, public');
-        $this->assertSame('', $broken->getContent());
-        $this->assertSame('', file_get_contents("{$this->cache}/example.com.png"));
+        // A broken SVG is no icon, so the next candidate is taken.
+        $clean = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <path d=\"M0\"/>\n</svg>";
+        $this->assertSame($clean, $this->get('/icons/example.com/icon.png')->assertHeader('Content-Type', 'image/svg+xml')->getContent());
+        $this->assertSame($clean, file_get_contents("{$this->cache}/example.com.png"));
 
         $this->sites->answer('https://example.org', '<link rel=icon href=/a.svg>')
             ->answer('https://example.org/a.svg', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><path d="M0"/></svg>');
-        $this->assertSame("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <path d=\"M0\"/>\n</svg>",
+        $this->assertSame($clean,
             $this->get('/icons/example.org/icon.png')->assertHeader('Content-Type', 'image/svg+xml')->getContent());
         // From the cache, the type comes from the bytes.
         $this->get('/icons/example.org/icon.png')->assertHeader('Content-Type', 'image/svg+xml');
@@ -189,8 +185,8 @@ class IconsTest extends TestCase
 
     public function test_invalid_hosts(): void
     {
-        $this->get('/icons/dead_beaf.cafe/icon.png')->assertStatus(200)->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
-        $this->get('/icons/example.com%3A443/icon.png')->assertStatus(200)->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
+        $this->get('/icons/dead_beaf.cafe/icon.png')->assertStatus(404)->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
+        $this->get('/icons/example.com%3A443/icon.png')->assertStatus(404)->assertHeader('Cache-Control', 'immutable, max-age=259200, public');
         $this->assertSame([], $this->sites->requests);
     }
 
@@ -203,7 +199,7 @@ class IconsTest extends TestCase
         // Cached icons stay, with ICON_CACHE_TTL 0 for ever.
         touch("{$this->cache}/example.com.png", time() - 100_000_000);
         $this->get('/icons/example.com/icon.png')->assertHeader('Content-Type', 'image/gif')->assertHeader('Cache-Control', 'immutable, max-age=0, public');
-        $this->get('/icons/example.org/icon.png')->assertHeader('Content-Type', 'image/png')->assertHeader('Cache-Control', 'immutable, max-age=60, public');
+        $this->get('/icons/example.org/icon.png')->assertStatus(404)->assertHeader('Cache-Control', 'immutable, max-age=60, public');
         $this->assertSame([], $this->sites->requests);
         $this->assertFileDoesNotExist("{$this->cache}/example.org.png.miss");
     }
@@ -214,7 +210,6 @@ class IconsTest extends TestCase
      */
     public function test_downloads_are_limited_per_address(): void
     {
-        $fallback = file_get_contents(resource_path('vaultwarden/static/images/fallback-icon.png'));
         $this->sites->answer('https://cached.example.com', '<link rel=icon href=/i.png>')->answer('https://cached.example.com/i.png', self::PNG.'cached');
         $this->get('/icons/cached.example.com/icon.png')->assertStatus(200);
 
@@ -224,12 +219,11 @@ class IconsTest extends TestCase
         for ($download = 1; $download < 59; $download++) {
             $limiter->check('icons', '127.0.0.1');
         }
-        $this->get('/icons/h1.example.com/icon.png')->assertStatus(200);
+        $this->get('/icons/h1.example.com/icon.png')->assertStatus(404);
         $this->assertFileExists("{$this->cache}/h1.example.com.png.miss");
         $requests = count($this->sites->requests);
 
-        $limited = $this->get('/icons/over.example.com/icon.png')->assertStatus(200)->assertHeader('Content-Type', 'image/png');
-        $this->assertSame($fallback, $limited->getContent());
+        $limited = $this->get('/icons/over.example.com/icon.png')->assertStatus(404);
         // The answer is not cached, for the address may try again soon, and nothing went out.
         $this->assertStringContainsString('no-store', (string) $limited->headers->get('Cache-Control'));
         $this->assertCount($requests, $this->sites->requests);
@@ -242,7 +236,7 @@ class IconsTest extends TestCase
         $this->assertCount($requests, $this->sites->requests);
 
         // Another address has its own allowance.
-        $this->get('/icons/over.example.com/icon.png', ['X-Real-IP' => '192.0.2.77'])->assertStatus(200);
+        $this->get('/icons/over.example.com/icon.png', ['X-Real-IP' => '192.0.2.77'])->assertStatus(404);
         $this->assertGreaterThan($requests, count($this->sites->requests));
         $this->assertFileExists("{$this->cache}/over.example.com.png.miss");
     }

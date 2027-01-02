@@ -6,6 +6,7 @@ use App\Auth\ClientIp;
 use App\Config\Config;
 use App\Http\ApiError;
 use App\Http\Cached;
+use App\Http\EmptyResponse;
 use App\Http\HttpStatus;
 use App\Http\Redirect;
 use App\Icons\IconService;
@@ -67,7 +68,7 @@ final readonly class IconsController
 
     /**
      * GET /icons/<host>/icon.png with the internal ICON_SERVICE: the icon of
-     * the host, or the fallback icon, which is cached for ICON_CACHE_NEGTTL.
+     * the host, or 404, which is cached for ICON_CACHE_NEGTTL.
      */
     public function iconInternal(Request $request, string $host): Response
     {
@@ -75,37 +76,42 @@ final readonly class IconsController
         if ($valid === null) {
             Log::warning('Invalid host: '.EscapeDebug::of($host));
 
-            return $this->fallback();
+            return $this->notFound();
         }
         if (HttpClient::blockReason($valid) !== null) {
             Log::warning("Blocked address: {$valid}");
 
-            return $this->fallback();
+            return $this->notFound();
         }
 
         // Every download holds a worker, and the route needs no login: one address may start only so many.
-        // Cached icons and remembered failures are not counted. The fallback it gets instead is not cached.
+        // Cached icons and remembered failures are not counted. The 404 it gets instead is not cached.
         try {
             $icon = $this->icons->icon($valid, fn () => $this->rateLimiter->check('icons', ClientIp::resolve($request, $this->config)));
         } catch (ApiError) {
-            Log::warning('Too many icon downloads from one address, answering with the fallback icon');
+            Log::warning('Too many icon downloads from one address, answering 404');
 
-            return $this->fallback(cached: false);
+            return $this->notFound(cached: false);
         }
         if ($icon === null) {
-            return $this->fallback();
+            return $this->notFound();
         }
 
         return Cached::ttl(new Response($icon[0], 200, ['Content-Type' => "image/{$icon[1]}"]), $this->config->int('icon_cache_ttl'), immutable: true);
     }
 
-    private function fallback(bool $cached = true): Response
+    /**
+     * Rocket's NotFound(()): no body and no content type.
+     */
+    private function notFound(bool $cached = true): EmptyResponse
     {
-        $icon = (string) file_get_contents(resource_path('vaultwarden/static/images/fallback-icon.png'));
+        $response = (new EmptyResponse)->setStatusCode(404);
         if (! $cached) {
-            return new Response($icon, 200, ['Content-Type' => 'image/png', 'Cache-Control' => 'no-store']);
+            $response->headers->set('Cache-Control', 'no-store');
+
+            return $response;
         }
 
-        return Cached::ttl(new Response($icon, 200, ['Content-Type' => 'image/png']), $this->config->int('icon_cache_negttl'), immutable: true);
+        return Cached::ttl($response, $this->config->int('icon_cache_negttl'), immutable: true);
     }
 }

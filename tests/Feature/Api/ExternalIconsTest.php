@@ -21,7 +21,7 @@ class ExternalIconsTest extends TestCase
 
     public function test_a_redirect_to_the_service(): void
     {
-        $response = $this->get('/icons/example.com/icon.png')->assertStatus(302)
+        $response = $this->get('/icons/example.com/icon.png')->assertStatus(307)
             ->assertHeader('Location', 'https://icons.bitwarden.net/example.com/icon.png')
             ->assertHeader('Cache-Control', 'immutable, max-age=2592000, public')->assertHeader('Expires')
             ->assertHeaderMissing('Content-Type')->assertHeaderMissing('Cross-Origin-Resource-Policy');
