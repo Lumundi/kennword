@@ -16,13 +16,16 @@ use App\Models\OrgPolicy;
 use App\Models\Send;
 use App\Models\User;
 use App\Models\UserSignatureKeyPair;
+use App\Notifications\Channel;
 use App\Support\Dates;
 use App\Support\Random;
+use App\Support\UpdateType;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Attributes\Parity;
 use Tests\Concerns\UsesVaultwardenDatabase;
+use Tests\Fakes\NotificationsChannelFake;
 use Tests\Support\EncryptionFixtures;
 use Tests\TestCase;
 
@@ -99,7 +102,12 @@ class KeyRotationTest extends TestCase
         $this->postJson(self::ROTATE, $body, $this->auth)->assertStatus(400)
             ->assertJsonPath('message', 'Account recovery keys cannot be rotated during a V1 to V2 upgrade rotation.');
         $body['unlockData']['organizationAccountRecoveryUnlockData'] = [['organizationId' => $this->org->uuid, 'resetPasswordKey' => null]];
+        $channel = new NotificationsChannelFake;
+        $this->app->instance(Channel::class, $channel);
         $this->postJson(self::ROTATE, $body, $this->auth)->assertStatus(200)->assertContent('');
+        // The reason lets the other sessions sync instead of logging out.
+        $this->assertSame([[UpdateType::LogOut->value, 1, $this->device->uuid]], array_map(static fn (array $sent): array => [
+            data_get($sent, 'update.Type'), data_get($sent, 'update.Payload.Reason'), data_get($sent, 'update.ContextId')], $channel->updates()));
 
         $user = User::findByUuid($this->user->uuid);
         $this->assertNotNull($user);
@@ -244,7 +252,11 @@ class KeyRotationTest extends TestCase
         }
         $this->assertNothingChanged();
 
+        $channel = new NotificationsChannelFake;
+        $this->app->instance(Channel::class, $channel);
         $this->postJson(self::ROTATE_WITH_PASSWORD, $body, $this->auth)->assertStatus(200);
+        $this->assertSame([[UpdateType::LogOut->value, null, $this->device->uuid]], array_map(static fn (array $sent): array => [
+            data_get($sent, 'update.Type'), data_get($sent, 'update.Payload.Reason'), data_get($sent, 'update.ContextId')], $channel->updates()));
         $user = User::findByUuid($this->user->uuid);
         $this->assertSame(['2.new-key', '2.new-private', EncryptionFixtures::NEW_KEY_ID, 'new hint', null],
             [$user?->akey, $user?->private_key, $user?->key_id, $user?->password_hint, $user?->v2_upgrade_token]);
