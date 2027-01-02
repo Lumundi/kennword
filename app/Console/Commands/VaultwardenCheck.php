@@ -277,7 +277,7 @@ class VaultwardenCheck extends Command
             $file = $this->sqliteFile(is_string($name) ? $name : null, $config);
         } catch (ConfigException) {
             // Its message quotes the URL, which this output must not show.
-            $this->problem('Database URL', 'unknown scheme', 'Start DATABASE_URL with mysql://, postgresql:// or sqlite://.');
+            $this->problem('Database URL', 'unknown scheme', 'Start DATABASE_URL with mysql://, mariadb://, postgresql:// or sqlite://.');
 
             return null;
         }

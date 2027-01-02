@@ -118,7 +118,7 @@ class PushTest extends TestCase
 
         $logout = $this->arrayOf(array_column($this->recorded(), 'body')[2] ?? null);
         $this->assertSame(['clientType' => null, 'deviceId' => null, 'identifier' => null, 'installationId' => null, 'organizationId' => null,
-            'payload' => ['date' => $this->arrayOf($logout['payload'])['date'] ?? null, 'userId' => $this->user->uuid], 'type' => 11, 'userId' => $this->user->uuid], $logout);
+            'payload' => ['date' => $this->arrayOf($logout['payload'])['date'] ?? null, 'reason' => null, 'userId' => $this->user->uuid], 'type' => 11, 'userId' => $this->user->uuid], $logout);
     }
 
     /**

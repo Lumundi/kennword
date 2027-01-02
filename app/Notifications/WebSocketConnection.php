@@ -34,7 +34,7 @@ final class WebSocketConnection
 
     public bool $upgraded = false;
 
-    // Close as soon as the output is written, after a plain HTTP response.
+    // Close as soon as the output is written, after a plain HTTP response or the answer to a close frame.
     public bool $closeAfterOutput = false;
 
     public ?string $userId = null;
@@ -142,10 +142,26 @@ final class WebSocketConnection
     }
 
     /**
+     * tungstenite's reply to a close frame: the same code and reason, or a
+     * protocol error for a code that must not be sent. Nothing follows it.
+     */
+    public function answerClose(string $payload): void
+    {
+        $code = strlen($payload) < 2 ? null : unpack('n', $payload)[1] ?? 0;
+        $allowed = $code === null || in_array($code, [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013], true)
+            || ($code >= 3000 && $code <= 4999);
+        $this->send(self::CLOSE, $allowed ? $payload : pack('n', 1002).'Protocol violation');
+        $this->closeAfterOutput = true;
+    }
+
+    /**
      * Queue a frame of one piece, unmasked as the server sends them.
      */
     public function send(int $opcode, string $payload): void
     {
+        if ($this->closeAfterOutput) {
+            return;
+        }
         $length = strlen($payload);
         $header = pack('C', 0x80 | $opcode).match (true) {
             $length < 126 => pack('C', $length),

@@ -148,10 +148,20 @@ class DaemonTest extends TestCase
         $hub->send(WebSocketClient::BINARY, 'next');
         $this->assertSame([WebSocketClient::BINARY, 'next'], $hub->receive());
 
-        // A close ends the connection without a close frame, and so does a protocol error.
-        $hub->send(WebSocketClient::CLOSE, "\x03\xe8");
+        // A close is answered with its code, then the connection ends; nothing after it is read.
+        $hub->send(WebSocketClient::CLOSE, "\x03\xe8bye");
+        $this->assertSame([WebSocketClient::CLOSE, "\x03\xe8bye"], $hub->receive(2.0));
         $this->assertNull($hub->receive(2.0));
         $this->assertTrue($hub->closedWithin(0.1));
+
+        // A code that must not be sent is a protocol error, and no code gets none.
+        foreach (["\x03\xed" => "\x03\xeaProtocol violation", '' => ''] as $close => $answer) {
+            $client = WebSocketClient::connect($this->url, "/notifications/hub?access_token={$this->token}");
+            $client->receive();
+            $client->send(WebSocketClient::CLOSE, (string) $close);
+            $this->assertSame([WebSocketClient::CLOSE, $answer], $client->receive(2.0));
+            $this->assertTrue($client->closedWithin(2.0));
+        }
 
         $broken = WebSocketClient::connect($this->url, "/notifications/hub?access_token={$this->token}");
         $broken->receive();
@@ -169,9 +179,13 @@ class DaemonTest extends TestCase
         $noToken = WebSocketClient::connect($this->url, '/notifications/hub');
         $this->assertSame(401, $noToken->status);
         $this->assertSame('Invalid claim', $this->arrayOf(json_decode($noToken->body, true))['message'] ?? null);
-        // Upgrades keep Rocket's headers out of the way, errors too.
-        $this->assertArrayNotHasKey('x-frame-options', $noToken->headers);
-        $this->assertArrayNotHasKey('cache-control', $noToken->headers);
+        // Only an accepted upgrade goes without the security headers.
+        $this->assertSame('SAMEORIGIN', $noToken->headers['x-frame-options'] ?? null);
+        $this->assertArrayHasKey('cache-control', $noToken->headers);
+        $accepted = WebSocketClient::connect($this->url, "/notifications/hub?access_token={$this->token}");
+        $this->assertSame(101, $accepted->status);
+        $this->assertArrayNotHasKey('x-frame-options', $accepted->headers);
+        $this->assertArrayNotHasKey('cache-control', $accepted->headers);
 
         $badToken = WebSocketClient::connect($this->url, '/notifications/hub?access_token=nope');
         $this->assertSame(401, $badToken->status);

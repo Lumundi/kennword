@@ -258,7 +258,7 @@ final readonly class CiphersController
         if ($collectionIds === []) {
             throw ApiError::message('You must select at least one collection.');
         }
-        // Vaultwarden 5ad0c6d4, after the pin: only the user's own ciphers are shared, like Bitwarden's PutShare.
+        // Only the user's own ciphers are shared, like Bitwarden's PutShare.
         // Write access alone let a member link an organization's cipher to any collection they may write to.
         if (Cipher::findByUuid($cipherId)?->user_uuid !== $headers->user->uuid) {
             throw ApiError::message("Cipher doesn't exist", 404);

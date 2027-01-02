@@ -120,7 +120,27 @@ class WebVaultTest extends TestCase
         $this->assertStringContainsString('.vw-password-hint', $this->restyle());
 
         // Passkey logins need a domain they work on, and the password login that SSO_ONLY turns off.
-        $this->assertStringContainsString('.vw-passkey-login', $this->restyle(['DOMAIN' => 'http://192.0.2.1/vault']));
+        $sso = ['SSO_ENABLED' => 'true', 'SSO_AUTHORITY' => 'https://sso.example.com', 'SSO_CLIENT_ID' => 'id', 'SSO_CLIENT_SECRET' => 'secret'];
+        $settings = 'app-user-layout app-webauthn-login-settings';
+        foreach ([
+            'available' => [[], []],
+            'available next to SSO' => [$sso, []],
+            'not with SSO_ONLY, which still lets passkeys be removed' => [[...$sso, 'SSO_ONLY' => 'true'], ['.vw-passkey-login', "{$settings}>button", '.vw-or-text']],
+            'not at an address' => [['SSO_ENABLED' => 'false', 'DOMAIN' => 'http://192.0.2.1/vault'], ['.vw-passkey-login', "{$settings}>button", '.vw-or-text',
+                $settings, 'app-user-layout bit-tab-link:has(>a[href$=/settings/security/passkeys])']],
+        ] as $case => [$environment, $hidden]) {
+            $selectors = self::hidden($this->restyle($environment));
+            $this->assertSame($hidden, array_values(array_intersect(['.vw-passkey-login', "{$settings}>button", '.vw-or-text', $settings,
+                'app-user-layout bit-tab-link:has(>a[href$=/settings/security/passkeys])'], $selectors)), $case);
+        }
+
+        // Without custom roles none of their permissions is offered, with them all but one.
+        $dialog = ':is(bit-dialog,[bit-dialog])';
+        $permissions = ["{$dialog} div.tw-ml-4:has(bit-form-control input)",
+            "{$dialog} div.tw-col-span-4:has(input[formcontrolname*=access],input[formcontrolname*=manage])"];
+        $manageSso = "{$dialog} bit-form-control:has(input[formcontrolname=manageSso])";
+        $this->assertSame($permissions, array_values(array_intersect([...$permissions, $manageSso], self::hidden($this->restyle()))));
+        $this->assertSame([$manageSso], array_values(array_intersect([...$permissions, $manageSso], self::hidden($this->restyle(['EXPERIMENTAL_CUSTOM_ROLES' => 'true'])))));
 
         // Broken user styles fall back to the built-in ones.
         mkdir("{$this->dataFolder}/templates/scss", recursive: true);
@@ -147,6 +167,22 @@ class WebVaultTest extends TestCase
         $this->get('/vault/app/main.js')->assertStatus(404);
         // A bad id forwards, and without the web vault's catch-all no route is left.
         $this->get('/vault/attachments/not-a-uuid/abc?token=x')->assertStatus(422);
+    }
+
+    /**
+     * The selectors of the combined rule that hides what this server does not offer.
+     *
+     * @return list<string>
+     */
+    private static function hidden(string $css): array
+    {
+        $rules = array_filter(explode('}', $css), static fn (string $rule): bool => str_contains($rule, 'display:none !important'));
+        self::assertCount(1, $rules, 'One rule hides everything.');
+
+        // Commas outside of parentheses, without the blanks and quotes a compiler may keep.
+        $list = (string) preg_replace('/\s*([,>])\s*/', '$1', str_replace('"', '', explode('{', implode('', $rules))[0]));
+
+        return array_map(trim(...), preg_split('/(\((?:[^()]++|(?1))*\))(*SKIP)(*FAIL)|,/', $list) ?: []);
     }
 
     /**

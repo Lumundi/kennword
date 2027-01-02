@@ -210,6 +210,14 @@ class DatabaseUrlTest extends TestCase
         $this->assertTrue($connection['mask_bindings_in_exception_messages']);
     }
 
+    public function test_mariadb_url(): void
+    {
+        $connection = DatabaseUrl::connection($this->config(['DATABASE_URL' => 'mariadb://vault:pass@db.example:3307/vault']));
+
+        $this->assertSame(['mysql', 'db.example', 3307, 'vault', 'vault', 'pass'],
+            [$connection['driver'], $connection['host'], $connection['port'], $connection['database'], $connection['username'], $connection['password']]);
+    }
+
     public function test_mysql_socket_url(): void
     {
         $connection = DatabaseUrl::connection($this->config(['DATABASE_URL' => 'mysql://vault@/vault?unix_socket=/run/mysqld/mysqld.sock']));

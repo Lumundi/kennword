@@ -10,7 +10,9 @@ use App\Auth\LoginClaims;
 use App\Models\Device;
 use App\Models\User;
 use App\Notifications\Channel;
+use App\Notifications\Notify;
 use App\Support\Dates;
+use App\Support\LogOutReason;
 use App\Support\Random;
 use App\Support\UpdateType;
 use Illuminate\Http\UploadedFile;
@@ -164,6 +166,12 @@ class NotifyTest extends TestCase
         $this->assertSame([[UpdateType::SyncSettings->value, null], [UpdateType::LogOut->value, null]], $this->typesAndIds());
         // A new security stamp signs out every device, the asking one too.
         $this->assertNull($this->arrayOf($updates[1]['update'])['ContextId']);
+
+        // Only a logout with a reason names one.
+        $this->app->make(Notify::class)->sendLogout($this->user, null, LogOutReason::KeyRotation);
+        $payloads = array_map(fn (array $update): array => $this->arrayOf($this->arrayOf($update['update'])['Payload']), $this->channel->updates());
+        $this->assertArrayNotHasKey('Reason', $payloads[1]);
+        $this->assertSame(1, $payloads[2]['Reason'] ?? null);
     }
 
     public function test_login_with_a_device_reaches_both_hubs(): void

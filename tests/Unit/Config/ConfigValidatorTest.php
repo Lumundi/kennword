@@ -31,7 +31,7 @@ class ConfigValidatorTest extends TestCase
     public static function invalidConfigurations(): iterable
     {
         yield 'sqlite folder missing' => [['DATABASE_URL' => 'sqlite://missing/db.sqlite3'], 'SQLite database directory'];
-        yield 'unknown database scheme' => [['DATABASE_URL' => 'mariadb://db/vault'], 'does not match any known database scheme'];
+        yield 'unknown database scheme' => [['DATABASE_URL' => 'oracle://db/vault'], 'does not match any known database scheme'];
         yield 'trusted proxy' => [['IP_HEADER_TRUSTED_PROXIES' => '10.0.0.0/8, proxy.local'], 'Invalid IP_HEADER_TRUSTED_PROXIES entry `proxy.local`'];
         yield 'password iterations' => [['PASSWORD_ITERATIONS' => '99999'], 'PASSWORD_ITERATIONS should be at least 100000'];
         yield 'max connections' => [['DATABASE_MAX_CONNS' => '257'], '`DATABASE_MAX_CONNS` contains an invalid value'];

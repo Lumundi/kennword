@@ -18,7 +18,8 @@ use Symfony\Component\HttpFoundation\Response;
  * src/api/push.rs: mobile push notifications through Bitwarden's relay
  * (PUSH_ENABLED). Every call to the relay goes out once the response is sent,
  * so a relay that stalls cannot hold a worker that is answering a client.
- * Vaultwarden awaits the cipher updates and the device registrations.
+ * Vaultwarden awaits the cipher updates and the device registrations, whose
+ * failure does not fail a login.
  */
 final class Push
 {
@@ -74,7 +75,7 @@ final class Push
      * register_push_device: only mobile devices with a push token. The
      * registration with the relay goes out after the response, so a relay
      * that does not answer cannot hold a login; a failure is only logged.
-     * Upstream awaits it and fails the request with the error.
+     * Upstream awaits it, and ignores the error at a login only.
      */
     public static function registerDevice(Device $device): void
     {
@@ -203,10 +204,10 @@ final class Push
     /**
      * push_logout
      */
-    public static function logout(User $user, ?Device $actingDevice): void
+    public static function logout(User $user, ?Device $actingDevice, ?LogOutReason $reason = null): void
     {
         if (Device::checkUserHasPushDevice($user->uuid)) {
-            self::logoutToRelay($user, $actingDevice);
+            self::logoutToRelay($user, $actingDevice, $reason);
         }
     }
 
@@ -214,7 +215,7 @@ final class Push
      * push_logout_to_relay: without checking for push devices first, which
      * are gone once the user is deleted.
      */
-    public static function logoutToRelay(User $user, ?Device $actingDevice): void
+    public static function logoutToRelay(User $user, ?Device $actingDevice, ?LogOutReason $reason = null): void
     {
         self::spawn([
             'userId' => $user->uuid,
@@ -225,6 +226,7 @@ final class Push
             'payload' => [
                 'userId' => $user->uuid,
                 'date' => Dates::format($user->updated_at),
+                'reason' => $reason?->value,
             ],
             'clientType' => null,
             'installationId' => null,

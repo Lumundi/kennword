@@ -28,13 +28,13 @@ final class DatabaseUrl
      */
     public static function type(#[SensitiveParameter] string $url, Config $config): string
     {
-        if (strlen($url) > 6 && str_starts_with($url, 'mysql:')) {
+        if (str_starts_with($url, 'mysql:') || str_starts_with($url, 'mariadb:')) {
             return 'mysql';
         }
-        if (strlen($url) > 11 && (str_starts_with($url, 'postgresql:') || str_starts_with($url, 'postgres:'))) {
+        if (str_starts_with($url, 'postgresql:') || str_starts_with($url, 'postgres:')) {
             return 'postgresql';
         }
-        if (strlen($url) > 7 && str_starts_with($url, 'sqlite:')) {
+        if (str_starts_with($url, 'sqlite:')) {
             return 'sqlite';
         }
 
@@ -45,7 +45,7 @@ final class DatabaseUrl
         }
 
         throw new ConfigException(
-            '`DATABASE_URL` does not match any known database scheme (mysql://, postgresql://, sqlite://) and no existing '
+            '`DATABASE_URL` does not match any known database scheme (mysql://, mariadb://, postgresql://, sqlite://) and no existing '
             ."SQLite database was found at '".self::withoutPassword($url)."'. If you intend to use SQLite, use an explicit `sqlite://` scheme in your "
             .'`DATABASE_URL`. Otherwise, check your DATABASE_URL for typos or quoting issues.'
         );

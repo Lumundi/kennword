@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Config\Config;
+use App\Notifications\WebSocketAccept;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -37,22 +38,17 @@ final readonly class AppHeaders
         $response = $next($request);
         $path = $request->getPathInfo();
 
-        // Extra headers can break WebSocket upgrades behind reverse proxies.
-        if (str_ends_with($path, 'notifications/hub') || str_ends_with($path, 'notifications/anonymous-hub')) {
-            $connection = $request->headers->get('connection');
-            $upgrade = $request->headers->get('upgrade');
-            if ($connection !== null && $upgrade !== null
-                && str_contains(strtolower($connection), 'upgrade') && str_contains(strtolower($upgrade), 'websocket')) {
-                $response->headers->remove('X-Frame-Options');
-                $response->headers->remove('X-Content-Type-Options');
-                $response->headers->remove('Permissions-Policy');
-                // Rocket sends none of its own here; Symfony computes one for every response.
-                if ($response->headers->get('Cache-Control') === 'no-cache, private') {
-                    $response->headers->remove('Cache-Control');
-                }
-
-                return $response;
+        // Extra headers can break WebSocket upgrades behind reverse proxies. A refused upgrade is a response like any other.
+        if ($response instanceof WebSocketAccept) {
+            $response->headers->remove('X-Frame-Options');
+            $response->headers->remove('X-Content-Type-Options');
+            $response->headers->remove('Permissions-Policy');
+            // Rocket sends none of its own here; Symfony computes one for every response.
+            if ($response->headers->get('Cache-Control') === 'no-cache, private') {
+                $response->headers->remove('Cache-Control');
             }
+
+            return $response;
         }
 
         $response->headers->set('Permissions-Policy', self::PERMISSIONS_POLICY);

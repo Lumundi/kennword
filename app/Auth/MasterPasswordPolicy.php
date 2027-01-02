@@ -72,7 +72,9 @@ final class MasterPasswordPolicy
     }
 
     /**
-     * Deserializing MasterPasswordPolicy; policies that do not fit are skipped.
+     * Deserializing MasterPasswordPolicy; policies that do not fit are
+     * skipped, and so is one without any option, which must not replace
+     * SSO_MASTER_PASSWORD_POLICY. Flags may be missing or null.
      *
      * @return array{minComplexity: ?int, minLength: ?int, requireLower: bool, requireUpper: bool, requireNumbers: bool, requireSpecial: bool, enforceOnLogin: bool}|null
      */
@@ -92,10 +94,14 @@ final class MasterPasswordPolicy
 
         $flags = [];
         foreach (self::FLAGS as $key) {
-            if (! is_bool($decoded[$key] ?? null)) {
+            $flag = $decoded[$key] ?? false;
+            if (! is_bool($flag)) {
                 return null;
             }
-            $flags[$key] = $decoded[$key];
+            $flags[$key] = $flag;
+        }
+        if ($minComplexity === null && $minLength === null && ! in_array(true, $flags, true)) {
+            return null;
         }
 
         return ['minComplexity' => $minComplexity, 'minLength' => $minLength, ...$flags];

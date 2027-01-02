@@ -9,6 +9,7 @@ use App\Models\Folder;
 use App\Models\Send;
 use App\Models\User;
 use App\Support\Dates;
+use App\Support\LogOutReason;
 use App\Support\Push;
 use App\Support\UpdateType;
 
@@ -51,19 +52,26 @@ final readonly class Notify
         }
     }
 
-    public function sendLogout(User $user, ?Device $actingDevice): void
+    /**
+     * send_logout and send_logout_with_reason: the clients may handle a logout differently for its reason.
+     */
+    public function sendLogout(User $user, ?Device $actingDevice, ?LogOutReason $reason = null): void
     {
         if ($this->disabled()) {
             return;
         }
-        $data = SignalR::update(['UserId' => $user->uuid, 'Date' => SignalR::date($user->updated_at)], UpdateType::LogOut, $actingDevice?->uuid);
+        $payload = ['UserId' => $user->uuid, 'Date' => SignalR::date($user->updated_at)];
+        if ($reason !== null) {
+            $payload['Reason'] = $reason->value;
+        }
+        $data = SignalR::update($payload, UpdateType::LogOut, $actingDevice?->uuid);
 
         if ($this->config->bool('enable_websocket')) {
             $this->channel->toUsers([$user->uuid], $data);
         }
 
         if ($this->config->bool('push_enabled')) {
-            Push::logout($user, $actingDevice);
+            Push::logout($user, $actingDevice, $reason);
         }
     }
 

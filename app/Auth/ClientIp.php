@@ -5,6 +5,7 @@ namespace App\Auth;
 use App\Config\Config;
 use App\Support\IpNetwork;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * The client's address (auth::ClientIp): the IP_HEADER, but only when the
@@ -12,15 +13,24 @@ use Illuminate\Http\Request;
  */
 final class ClientIp
 {
+    /**
+     * UNTRUSTED_PROXY_WARN_INTERVAL, in seconds.
+     */
+    private const int WARN_INTERVAL = 3600;
+
     public static function resolve(Request $request, Config $config): string
     {
         $remote = self::remoteAddress($request);
         $header = $config->string('ip_header');
 
         $ip = null;
-        if ($config->bool('_ip_header_enabled') && self::isTrusted($remote, $config)) {
-            $values = $request->headers->all(strtolower($header));
-            $ip = self::fromHeaderValues($values, static fn (string $ip): bool => self::isTrusted($ip, $config));
+        if ($config->bool('_ip_header_enabled')) {
+            if (self::isTrusted($remote, $config)) {
+                $values = $request->headers->all(strtolower($header));
+                $ip = self::fromHeaderValues($values, static fn (string $ip): bool => self::isTrusted($ip, $config));
+            } elseif ($request->headers->has($header)) {
+                self::warnUntrustedHeader($remote, $config);
+            }
         }
 
         return $ip ?? $remote ?? '0.0.0.0';
@@ -91,6 +101,24 @@ final class ClientIp
         }
 
         return false;
+    }
+
+    /**
+     * warn_untrusted_ip_header: most likely the proxy's address is missing in
+     * IP_HEADER_TRUSTED_PROXIES, and all its clients share one address in the
+     * rate limits. Vaultwarden warns once an hour about an address, or when
+     * another one comes; here once an hour in all, since PHP sees every
+     * client's own header where no proxy removes it.
+     */
+    private static function warnUntrustedHeader(?string $remote, Config $config): void
+    {
+        if (! app()->bound('cache') || ! Cache::add('untrusted-ip-header', true, self::WARN_INTERVAL)) {
+            return;
+        }
+        $address = $remote === null ? '<unknown>' : IpNetwork::toCanonical($remote);
+        logger()->warning("Ignoring the '{$config->string('ip_header')}' header sent from {$address}, which is not a trusted proxy. "
+            .'Every client behind it now shares that single address for the rate limits. '
+            ."If this is your reverse proxy, add it to `IP_HEADER_TRUSTED_PROXIES` (currently `{$config->string('ip_header_trusted_proxies')}`).");
     }
 
     private static function remoteAddress(Request $request): ?string

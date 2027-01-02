@@ -567,8 +567,9 @@ final class Server
                     }
                     break;
                 case WebSocketConnection::CLOSE:
-                    // Nothing is sent back, the connection just ends.
-                    $this->close($client);
+                    // Answered like tungstenite does, before the connection ends.
+                    $client->answerClose($payload);
+                    $this->flush($client);
 
                     return;
                 default:

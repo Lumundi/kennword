@@ -128,7 +128,8 @@ DOMAIN=https://vault.example.com
 ```
 
 The database is SQLite in `data/db.sqlite3` unless you set `DATABASE_URL`, for example
-`mysql://user:password@localhost:3306/vaultwarden` or `postgresql://user:password@localhost/vaultwarden`.
+`mysql://user:password@localhost:3306/vaultwarden` or `postgresql://user:password@localhost/vaultwarden`
+(`mariadb://` means the same as `mysql://`).
 [Configuration](configuration.md) explains the settings and where they differ from Vaultwarden.
 
 The installation created the schema in SQLite. After setting `DATABASE_URL`, create it in that database
@@ -372,9 +373,8 @@ one at any other address must be listed ([Configuration](configuration.md#differ
 ### Access log
 
 Kennword does not log requests itself; the web server's access log does. Vaultwarden's own request log
-leaves out the values of the query (since
-[dani-garcia/vaultwarden#7929](https://github.com/dani-garcia/vaultwarden/pull/7929), after 1.37.5),
-because they can hold secrets: the access code of a login with another device, the token of an
+leaves out the values of the query
+([dani-garcia/vaultwarden#7929](https://github.com/dani-garcia/vaultwarden/pull/7929)), because they can hold secrets: the access code of a login with another device, the token of an
 attachment download, the code of an SSO login, or the access token a client sends to
 `/notifications/hub`. The access logs of nginx and Apache keep the query. To log the path alone,
 define a format in nginx's `http` block:

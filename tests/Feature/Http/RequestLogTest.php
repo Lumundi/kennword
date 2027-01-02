@@ -10,10 +10,10 @@ use Tests\TestCase;
 
 /**
  * Vaultwarden logs a line for each request (util::BetterLogging) and leaves
- * out the values of its query since #7929 (82fc47e, after the pin), because
- * they can hold secrets. Kennword leaves that line to the web server
- * (docs/installation.md shows access log formats without the query), so the
- * secrets of a query stay out of its own log, also when the request fails.
+ * out the values of its query, because they can hold secrets. Kennword leaves
+ * that line to the web server (docs/installation.md shows access log formats
+ * without the query), so the secrets of a query stay out of its own log, also
+ * when the request fails.
  */
 class RequestLogTest extends TestCase
 {
