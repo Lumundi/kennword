@@ -49,7 +49,7 @@ final readonly class WebauthnLoginController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $this->checkCreationAllowed();
-        $data->validate($headers->user, true, $this->config);
+        $data->validate($headers->user, $this->config);
 
         return Json::response($this->passkeys->creationOptions($headers->user));
     }
@@ -63,7 +63,7 @@ final readonly class WebauthnLoginController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $this->checkSupported();
-        $data->validate($headers->user, true, $this->config);
+        $data->validate($headers->user, $this->config);
 
         return Json::response($this->passkeys->updateAssertionOptions($headers->user->uuid));
     }
@@ -149,7 +149,7 @@ final readonly class WebauthnLoginController
     public function deleteCredential(Headers $headers, Request $request, string $id): EmptyResponse
     {
         $id = Uuid::parameter($request, $id);
-        PasswordOrOtpData::fromFields(Body::json($request))->validate($headers->user, true, $this->config);
+        PasswordOrOtpData::fromFields(Body::json($request))->validate($headers->user, $this->config);
 
         if (! WebauthnCredential::deleteByUuidAndUser($id, $headers->user->uuid)) {
             throw ApiError::message('Credential not found.', 404);

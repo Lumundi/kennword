@@ -564,7 +564,7 @@ final readonly class IdentityController
 
         $loginDevice = $this->getDevice($user, ...$device);
         if (TwoFactor::findByUser($user->uuid)->isEmpty()) {
-            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $loginDevice->atype, $ip);
+            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $loginDevice->atype, $ip, acceptedToo: false);
         }
 
         return $this->authenticatedResponse($user, $loginDevice, AuthTokens::new($loginDevice, $user, AuthMethod::Webauthn, $clientId, $this->jwt), $ip, passkey: $credential);
