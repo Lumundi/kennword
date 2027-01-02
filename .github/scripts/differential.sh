@@ -53,7 +53,7 @@ pids+=($!)
 # A second pair on one database: Vaultwarden creates it, we use it too.
 DATA_FOLDER="${work}/shared" ROCKET_PORT=8001 "${binary}" > "${work}/shared-reference.log" 2>&1 &
 pids+=($!)
-# A third pair with the optional features groups and events, which change what the clients see,
+# A third pair with the optional features groups, events and Custom roles, which change what the clients see,
 # and YubiKey and Duo two-factor login against fake services over HTTPS. Their certificate
 # authority is the only one these servers trust.
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Differential CA' -addext 'basicConstraints=critical,CA:TRUE' \
@@ -64,7 +64,7 @@ printf 'subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsag
 openssl x509 -req -in "${work}/services.csr" -CA "${work}/ca.pem" -CAkey "${work}/ca.key" -CAcreateserial -days 2 \
     -extfile "${work}/services.ext" -out "${work}/services.pem" 2> /dev/null
 duo_ikey=DIDIFFERENTIALGLOBAL
-features_env=(ORG_GROUPS_ENABLED=true ORG_EVENTS_ENABLED=true SSL_CERT_FILE="${work}/ca.pem" HTTP_REQUEST_BLOCK_NON_GLOBAL_IPS=false
+features_env=(ORG_GROUPS_ENABLED=true ORG_EVENTS_ENABLED=true EXPERIMENTAL_CUSTOM_ROLES=true SSL_CERT_FILE="${work}/ca.pem" HTTP_REQUEST_BLOCK_NON_GLOBAL_IPS=false
     YUBICO_CLIENT_ID=1 YUBICO_SECRET_KEY=MDEyMzQ1Njc4OWFiY2RlZmdoaWo= YUBICO_SERVER=https://127.0.0.1:2503/wsapi/2.0/verify
     DUO_IKEY="${duo_ikey}" DUO_SKEY="$(php -r "echo substr(hash('sha256', 'duo:${duo_ikey}'), 0, 40);")" DUO_HOST=127.0.0.1:2503)
 # The icon service of this pair fetches the fake websites below (tests/Differential/IconsTest): hosts

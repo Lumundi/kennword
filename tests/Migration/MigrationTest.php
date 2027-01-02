@@ -142,6 +142,16 @@ class MigrationTest extends TestCase
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/22", ['policy' => ['enabled' => true, 'data' => ['rulesUrl' => 'https://rules.example/feed']]]));
         // Send controls, which the server derives with a new id for every answer until it is saved.
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/21", ['policy' => ['enabled' => true, 'data' => ['whoCanAccess' => 1, 'deletionHours' => 720, 'allowedSendTypes' => [0, 1]]]]));
+        // My Items of the member, with an item in them. They stay when the policy is off again.
+        $ownership = fn (bool $enabled): Exchange => $this->ok($this->put('owner', "/api/organizations/{$org}/policies/5", ['policy' => ['enabled' => $enabled, 'data' => null],
+            'metadata' => ['defaultUserCollectionName' => '2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=']]));
+        $ownership(true);
+        $myItems = array_values(array_filter((array) $this->ok($this->get('member', '/api/collections'))->json('data'),
+            static fn (mixed $collection): bool => is_array($collection) && ($collection['type'] ?? null) === 1));
+        $this->assertCount(1, $myItems);
+        $this->ok($this->post('member', '/api/ciphers/create', ['cipher' => ['type' => 2, 'name' => '2.my-item', 'organizationId' => $org, 'encryptedFor' => $this->installation->string('member.id'),
+            'secureNote' => ['type' => 0]], 'collectionIds' => [$myItems[0]['id'] ?? null]]));
+        $ownership(false);
         $this->ok($this->put('member', "/api/organizations/{$org}/users/{$this->installation->string('member.id')}/reset-password-enrollment",
             ['resetPasswordKey' => '4.reset-key', 'masterPasswordHash' => $this->password('member')]));
         $this->installation->set('org.key', $this->ok($this->post('owner', "/api/organizations/{$org}/api-key", ['masterPasswordHash' => $this->password('owner')]))->jsonString('apiKey'));

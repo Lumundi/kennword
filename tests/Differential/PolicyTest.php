@@ -59,6 +59,12 @@ class PolicyTest extends DifferentialTestCase
             $steps['set master password'] = $server->json('PUT', "{$policies}/1", ['policy' => ['enabled' => true, 'data' => ['minComplexity' => 3, 'requireUpper' => true]]], $owner);
             $steps['master password set'] = $server->send('GET', "{$policies}/master-password", $member);
 
+            foreach (['no object' => [2, 'x'], 'a list' => [1, [1]], 'a string for a number' => [1, ['minLength' => '12']], 'a number for a flag' => [1, ['requireLower' => 1]],
+                'out of range' => [1, ['minComplexity' => 5, 'minLength' => 11]], 'unknown fields' => [1, ['minLength' => 12, 'more' => 'x']],
+                'send options' => [7, ['disableHideEmail' => 'yes']], 'account recovery' => [8, ['autoEnrollEnabled' => null]], 'nothing for account recovery' => [8, []]] as $what => [$type, $data]) {
+                $steps["data: {$what}"] = $server->json('PUT', "{$policies}/{$type}", ['policy' => ['enabled' => false, 'data' => $data]], $owner);
+            }
+
             $steps['enable single organization'] = $server->json('PUT', "{$policies}/3", ['policy' => ['enabled' => true, 'data' => null]], $owner);
             $steps['members after single organization'] = $server->send('GET', "/api/organizations/{$org}/users", $owner);
             $steps['enable two-factor login'] = $server->json('PUT', "{$policies}/0", ['policy' => ['enabled' => true, 'data' => null]], $owner);

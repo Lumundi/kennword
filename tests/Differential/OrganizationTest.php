@@ -148,8 +148,10 @@ class OrganizationTest extends DifferentialTestCase
             $steps['restore active'] = $server->send('PUT', "/api/organizations/{$org}/users/{$memberId}/restore", $owner);
             $steps['bulk revoke'] = $server->json('PUT', "/api/organizations/{$org}/users/revoke", ['ids' => [$memberId, $ownerId]], $owner);
             $steps['bulk revoke without ids'] = $server->send('PUT', "/api/organizations/{$org}/users/revoke", [...$owner, 'Content-Type' => 'application/json'], '{}');
-            $steps['restore vnext'] = $server->json('PUT', "/api/organizations/{$org}/users/{$memberId}/restore/vnext", ['defaultUserCollectionName' => '2.x'], $owner);
+            $steps['restore vnext with a plain name'] = $server->json('PUT', "/api/organizations/{$org}/users/{$memberId}/restore/vnext", ['defaultUserCollectionName' => '2.x'], $owner);
+            $steps['restore vnext'] = $server->json('PUT', "/api/organizations/{$org}/users/{$memberId}/restore/vnext", ['defaultUserCollectionName' => MyItemsTest::NAME], $owner);
 
+            $steps['recover without an action'] = $server->json('PUT', "/api/organizations/{$org}/users/{$memberId}/recover-account", [], $owner);
             $steps['delete the last owner'] = $server->send('DELETE', "/api/organizations/{$org}/users/{$ownerId}", $owner);
             $steps['bulk delete'] = $server->json('DELETE', "/api/organizations/{$org}/users", ['ids' => [$newId, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']], $owner);
             $steps['last owner leaves'] = $server->send('POST', "/api/organizations/{$org}/leave", $owner);
