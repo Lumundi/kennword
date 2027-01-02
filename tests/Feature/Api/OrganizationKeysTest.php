@@ -70,7 +70,7 @@ class OrganizationKeysTest extends TestCase
         [, $member] = $this->member('user@example.com', Membership::TYPE_USER);
         $this->get("/api/organizations/{$this->org->uuid}/private-key", $this->owner)->assertStatus(200)
             ->assertExactJson(['object' => 'organizationPrivateKey', 'privateKey' => '2.org-private']);
-        $this->get("/api/organizations/{$this->org->uuid}/private-key", $member)->assertStatus(401);
+        $this->get("/api/organizations/{$this->org->uuid}/private-key", $member)->assertStatus(403);
     }
 
     #[Parity('route:GET /api/organizations/{org_id}/public-key')]

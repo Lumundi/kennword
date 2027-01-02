@@ -42,7 +42,7 @@ readonly class OrgHeaders
 
         $membership = Membership::findByUserAndOrg($headers->user->uuid, $orgId)
             ?? throw new Unauthorized("The current user isn't member of the organization");
-        if (! in_array($membership->atype, [Membership::TYPE_OWNER, Membership::TYPE_ADMIN, Membership::TYPE_USER, Membership::TYPE_MANAGER, Membership::TYPE_CUSTOM], true)) {
+        if (! in_array($membership->atype, Membership::TYPES, true)) {
             throw new Unauthorized('Unknown user type in the database');
         }
         if (! in_array($membership->status, [Membership::STATUS_INVITED, Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED], true)) {

@@ -71,6 +71,11 @@ final class Membership extends Model
     public const int TYPE_CUSTOM = 4;
 
     /**
+     * Every role MembershipType knows; whoever has another stored one is let in nowhere.
+     */
+    public const array TYPES = [self::TYPE_OWNER, self::TYPE_ADMIN, self::TYPE_USER, self::TYPE_MANAGER, self::TYPE_CUSTOM];
+
+    /**
      * ORG_ADMIN_ATYPES: the roles with authority over the whole organization,
      * for queries. `atype <= Admin` would match unknown values below, too.
      */

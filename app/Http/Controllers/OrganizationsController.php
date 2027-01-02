@@ -71,7 +71,6 @@ use Closure;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\DB;
 use stdClass;
 use Uri\WhatWg\Url;
 
@@ -246,7 +245,7 @@ final readonly class OrganizationsController
 
         $member = Membership::findByUserAndOrg($headers->user->uuid, $orgId);
         if ($member === null
-            || ! in_array($member->atype, [Membership::TYPE_OWNER, Membership::TYPE_ADMIN, Membership::TYPE_USER, Membership::TYPE_MANAGER], true)
+            || ! in_array($member->atype, Membership::TYPES, true)
             || ! in_array($member->status, [Membership::STATUS_INVITED, Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED], true)) {
             throw ApiError::message('You need to be a Member of the Organization to call this endpoint', 401);
         }
@@ -284,9 +283,9 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/private-key: wrapped with the
      * organization key; the account recovery V2 upgrade unwraps the members'
-     * V1 user keys with it.
+     * V1 user keys with it. As in Bitwarden, for everyone who manages the members.
      */
-    public function getOrganizationPrivateKey(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function getOrganizationPrivateKey(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Resource not found.', 404);
@@ -380,7 +379,7 @@ final readonly class OrganizationsController
         }
 
         // All or none, so that a failure leaves the whole batch pending.
-        $applied = DB::transaction(static function () use ($upgrades, $members, $includeOwners): array {
+        $applied = Transaction::run(static function () use ($upgrades, $members, $includeOwners): array {
             $applied = [];
             foreach ($upgrades as $index => $upgrade) {
                 if ($members[$index]->applyV2Upgrade($includeOwners, $upgrade['userKeyId'], $upgrade['key'])) {

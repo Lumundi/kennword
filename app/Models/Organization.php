@@ -95,7 +95,7 @@ final class Organization extends Model
             'useApi' => true,
             'useDisableSMAdsForUsers' => true,
             'useInviteLinks' => false,
-            'useMyItems' => false,
+            'useMyItems' => true,
             'useOrganizationDomains' => false,
             'usePam' => false,
             'usePhishingBlocker' => false,

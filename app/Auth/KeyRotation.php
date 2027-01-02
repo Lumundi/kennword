@@ -2,6 +2,7 @@
 
 namespace App\Auth;
 
+use App\Database\Transaction;
 use App\Http\ApiError;
 use App\Http\Controllers\CiphersController;
 use App\Http\Data\CipherData;
@@ -23,7 +24,6 @@ use App\Support\EncString;
 use App\Support\LogOutReason;
 use App\Support\UpdateType;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * The rotation of the user key (rotate_account in src/api/core/accounts.rs):
@@ -115,7 +115,7 @@ final readonly class KeyRotation
         }
 
         // Unlike upstream in one transaction: a rotation that stops halfway leaves items under a key that is stored nowhere.
-        DB::transaction(function () use ($headers, $user, $keys, $data, $wrappedUserKey, $newPassword, $ciphers, $personal, $folders,
+        Transaction::run(function () use ($headers, $user, $keys, $data, $wrappedUserKey, $newPassword, $ciphers, $personal, $folders,
             $emergencyAccess, $emergencyKeys, $memberships, $recoveryKeys, $devices, $sends, $passkeys, $isUpgrade, $upgradeToken): void {
             // Ids that are not the user's are ignored, like upstream.
             foreach ($data->folders as ['id' => $id, 'name' => $name]) {

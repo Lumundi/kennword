@@ -56,7 +56,7 @@ class OrganizationTest extends TestCase
     {
         $org = $this->createOrganization();
         $this->get("/api/organizations/{$org}", $this->owner)->assertStatus(200)
-            ->assertJsonPath('name', '2.org')->assertJsonPath('billingEmail', 'billing@example.com')->assertJsonPath('hasPublicAndPrivateKeys', false);
+            ->assertJsonPath('name', '2.org')->assertJsonPath('billingEmail', 'billing@example.com')->assertJsonPath('hasPublicAndPrivateKeys', false)->assertJsonPath('useMyItems', true);
         $this->get('/api/accounts/profile', $this->owner)->assertJsonPath('organizations.0.id', $org)->assertJsonPath('organizations.0.type', 0);
 
         $this->putJson("/api/organizations/{$org}", ['billingEmail' => 'NEW@example.com', 'name' => '2.renamed'], $this->owner)
@@ -69,7 +69,7 @@ class OrganizationTest extends TestCase
         // An update may bring the key pair of an organization without one, and blank keys do not count.
         $rekey = fn (string $private, string $public) => $this->putJson("/api/organizations/{$org}", ['billingEmail' => 'new@example.com', 'name' => '2.renamed',
             'keys' => ['encryptedPrivateKey' => $private, 'publicKey' => $public]], $this->owner)->assertStatus(200);
-        $rekey('2.private', ' ')->assertJsonPath('hasPublicAndPrivateKeys', false);
+        $rekey('2.private', ' ')->assertJsonPath('hasPublicAndPrivateKeys', false)->assertJsonPath('useMyItems', true);
 
         $this->postJson("/api/organizations/{$org}/keys", ['encryptedPrivateKey' => '2.private', 'publicKey' => 'public'], $this->owner)
             ->assertJsonPath('publicKey', 'public')->assertJsonPath('privateKey', '2.private');

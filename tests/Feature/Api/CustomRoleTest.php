@@ -70,7 +70,7 @@ class CustomRoleTest extends TestCase
             ['POST', 'users/reinvite', ['ids' => []]], ['POST', 'users/confirm', ['keys' => []]], ['PUT', 'users/revoke', ['ids' => []]],
             ['PUT', 'users/restore', ['ids' => []]], ['DELETE', 'users', ['ids' => []]], ['POST', 'users/{member}/reinvite', []],
             ['POST', 'users/{member}/confirm', ['key' => '4.k']], ['PUT', 'users/{member}', ['type' => 2]], ['PUT', 'users/{member}/restore', []],
-            ['PUT', 'users/{member}/restore/vnext', ['defaultUserCollectionName' => null]], ['PUT', 'users/{member}/revoke', []], ['DELETE', 'users/{member}', []],
+            ['GET', 'private-key', []], ['PUT', 'users/{member}/restore/vnext', ['defaultUserCollectionName' => null]], ['PUT', 'users/{member}/revoke', []], ['DELETE', 'users/{member}', []],
         ]];
         yield 'manage policies' => [CustomPermission::ManagePolicies, [
             ['GET', 'policies', []], ['GET', 'policies/2', []], ['PUT', 'policies/2', ['policy' => ['enabled' => true, 'data' => null]]],
@@ -596,6 +596,21 @@ class CustomRoleTest extends TestCase
         $upload($this->custom(CustomPermission::DeleteAnyCollection), true)->assertStatus(400);
         $this->assertSame(1, Attachment::query()->count());
 
+        $file = "/api/ciphers/{$cipher}/attachment/{$id}";
+        $this->get($file, $this->as($editor))->assertStatus(400)->assertJsonPath('message', 'Cipher is not accessible');
+        $url = $this->get("{$file}/admin", $this->as($editor))->assertStatus(200)->json('url');
+        $this->assertIsString($url);
+        $this->assertStringContainsString('?token=', $url);
+        foreach ([$this->custom(...self::without(CustomPermission::EditAnyCollection)),
+            $this->member($this->org, Membership::TYPE_CUSTOM, [CustomPermission::EditAnyCollection], status: Membership::STATUS_ACCEPTED),
+            $this->member($this->org, Membership::TYPE_CUSTOM, [CustomPermission::EditAnyCollection], status: -126),
+            $this->member($this->organization('2.other'), Membership::TYPE_CUSTOM, [CustomPermission::EditAnyCollection])] as $refused) {
+            $this->get("{$file}/admin", $this->as($refused))->assertStatus(404)->assertJsonPath('message', 'Cipher is not accessible');
+        }
+        $this->changeVaultwardenEnvironment(['EXPERIMENTAL_CUSTOM_ROLES' => 'false']);
+        $this->get("{$file}/admin", $this->as($editor))->assertStatus(404);
+        $this->changeVaultwardenEnvironment(['EXPERIMENTAL_CUSTOM_ROLES' => 'true']);
+
         // A reader opens an attachment there as well, but not one of a personal item.
         $reader = $this->member($this->org, Membership::TYPE_USER);
         $this->assign($reader, $collection, readOnly: true);
@@ -730,6 +745,33 @@ class CustomRoleTest extends TestCase
         $this->putJson("/api/organizations/{$this->org}/users/{$members[3]->uuid}/recover-account", ['resetTwoFactor' => true], $this->as($members[4]))
             ->assertStatus(400)->assertJsonPath('message', "No permission to reset this user's password");
         $this->assertCount(0, $this->mail->sent);
+    }
+
+    /**
+     * The V2 upgrades of account recovery stay with owners and admins, whatever the permissions.
+     */
+    public function test_account_recovery_upgrades_need_an_admin(): void
+    {
+        $custom = $this->custom(...CustomPermission::cases());
+        $admin = $this->member($this->org, Membership::TYPE_ADMIN);
+        foreach ([['GET', 'users/keys/pending-v2-upgrades', []], ['POST', 'users/keys/v2-upgrades', ['upgrades' => []]],
+            ['POST', 'keys/organization-key-id', ['organizationKeyId' => str_repeat('ab', 16)]]] as $route) {
+            $this->send($route, $custom)->assertStatus(401);
+            $this->assertContains($this->send($route, $admin)->getStatusCode(), [200, 400], $route[1]);
+        }
+    }
+
+    public function test_every_member_reads_the_public_key(): void
+    {
+        $path = "/api/organizations/{$this->org}/public-key";
+        foreach ([Membership::STATUS_INVITED, Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED] as $status) {
+            $this->get($path, $this->as($this->member($this->org, Membership::TYPE_CUSTOM, status: $status)))->assertStatus(200)->assertJsonPath('publicKey', 'public');
+        }
+        $unknown = $this->member($this->org, Membership::TYPE_USER);
+        Membership::query()->where('uuid', $unknown->uuid)->update(['atype' => 9]);
+        foreach ([$unknown, $this->member($this->org, Membership::TYPE_CUSTOM, status: -126), $this->member($this->organization('2.other'), Membership::TYPE_CUSTOM)] as $member) {
+            $this->get($path, $this->as($member))->assertStatus(401);
+        }
     }
 
     public function test_events_of_a_cipher(): void
