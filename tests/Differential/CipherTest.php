@@ -214,6 +214,7 @@ class CipherTest extends DifferentialTestCase
             $steps['unknown folder'] = $server->json('PUT', '/api/ciphers/move', ['folderId' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'ids' => [$first]], $auth);
             $steps['partly unknown'] = $server->json('PUT', '/api/ciphers/move', ['folderId' => '', 'ids' => [$first, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']], $auth);
             $steps['twice the same'] = $server->json('PUT', '/api/ciphers/move', ['folderId' => $folder, 'ids' => [$first, $first]], $auth);
+            $steps['not an id'] = $server->json('PUT', '/api/ciphers/move', ['folderId' => $folder, 'ids' => [$first, 'nope']], $auth);
             $steps['no ids'] = $server->json('POST', '/api/ciphers/move', ['ids' => []], $auth);
             $steps['without ids'] = $server->json('POST', '/api/ciphers/move', ['folderId' => $folder], $auth);
             $list = $server->send('GET', '/api/ciphers', $auth);

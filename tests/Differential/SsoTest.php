@@ -5,6 +5,7 @@ namespace Tests\Differential;
 use GuzzleHttp\Client;
 use RuntimeException;
 use Tests\Attributes\Parity;
+use Tests\Support\EncryptionFixtures;
 
 /**
  * SSO with OpenID Connect (src/sso.rs, the SSO parts of src/api/identity.rs)
@@ -49,6 +50,26 @@ class SsoTest extends DifferentialTestCase
 
             $steps['refresh'] = $server->form('/identity/connect/token', ['grant_type' => 'refresh_token', 'client_id' => 'web',
                 'refresh_token' => $login->jsonString('refresh_token')]);
+            // The key itself is random.
+            $fakeKey = $server->send('GET', '/api/organizations/00000000-01DC-01DC-01DC-000000000000/public-key', $auth);
+            $steps['key of the organization that stands in for none'] = $fakeKey->withBody((string) json_encode(strlen($fakeKey->jsonString('publicKey'))));
+            $steps['keys of nobody'] = $server->json('POST', '/api/accounts/keys', ['encryptedPrivateKey' => '2.private'], $auth);
+            $jit = [...EncryptionFixtures::masterPassword('sso-alice@example.com'), 'accountKeys' => EncryptionFixtures::v2Keys(),
+                'orgIdentifier' => '00000000-01DC-01DC-01DC-000000000000', 'acceptOrganizationInvite' => true];
+            $steps['jit password without keys'] = $server->json('POST', '/api/sso-jit-provision-finish/password', [...$jit, 'accountKeys' => null], $auth);
+            $steps['jit password without invitation choice'] = $server->json('POST', '/api/sso-jit-provision-finish/password', array_diff_key($jit, ['acceptOrganizationInvite' => true]), $auth);
+            foreach ([
+                'two keypairs' => [...$jit, 'keys' => ['encryptedPrivateKey' => '2.private', 'publicKey' => 'public-key']],
+                'half of the new format' => array_diff_key($jit, ['masterPasswordUnlock' => true]),
+                'both formats' => [...$jit, 'Key' => '2.key'],
+                'account keys in the old format' => ['kdf' => 0, 'kdfIterations' => 600000, 'key' => '2.key', 'masterPasswordHash' => 'x', 'accountKeys' => EncryptionFixtures::v2Keys()],
+                'nothing' => ['orgIdentifier' => 'x'],
+                'another salt' => EncryptionFixtures::masterPassword('x@example.com'),
+                'a long hint' => [...$jit, 'masterPasswordHint' => str_repeat('h', 51)],
+                'v1 account keys' => [...$jit, 'accountKeys' => ['userKeyEncryptedAccountPrivateKey' => '2.x', 'accountPublicKey' => 'x']],
+            ] as $name => $body) {
+                $steps["set password with {$name}"] = $server->json('POST', '/api/accounts/set-password', $body, $auth);
+            }
             $steps['set password'] = $server->json('POST', '/api/accounts/set-password', ['kdf' => 0, 'kdfIterations' => 600000,
                 'key' => '2.user-key', 'keys' => ['encryptedPrivateKey' => '2.private', 'publicKey' => 'public-key'],
                 'masterPasswordHash' => 'sso-hash', 'masterPasswordHint' => null, 'orgIdentifier' => '00000000-01DC-01DC-01DC-000000000000'], $auth);
@@ -63,6 +84,24 @@ class SsoTest extends DifferentialTestCase
             $steps['sync of a trusted device'] = $server->send('GET', '/api/sync?excludeDomains=true', $auth);
             $code = self::ssoCode($server, $steps, 'log in trusted', ['email' => 'sso-alice@example.com']);
             $steps['log in trusted login'] = self::login($server, $code);
+
+            return $steps;
+        });
+    }
+
+    #[Parity('route:POST /api/sso-jit-provision-finish/password')]
+    public function test_the_initial_password_with_v2_encryption(): void
+    {
+        $this->assertSameSsoFlows(function (Server $server): array {
+            $steps = [];
+            $email = 'sso-vera@example.com';
+            $code = self::ssoCode($server, $steps, 'v2 sign up', ['email' => $email]);
+            $auth = ['Authorization' => 'Bearer '.self::login($server, $code)->jsonString('access_token'), 'Accept' => 'application/json'];
+            $body = [...EncryptionFixtures::masterPassword($email), 'accountKeys' => EncryptionFixtures::v2Keys(),
+                'orgIdentifier' => '00000000-01DC-01DC-01DC-000000000000', 'acceptOrganizationInvite' => true];
+            $steps['password'] = $server->json('POST', '/api/sso-jit-provision-finish/password', $body, $auth);
+            $steps['password again'] = $server->json('POST', '/api/sso-jit-provision-finish/password', $body, $auth);
+            $steps['profile'] = $server->send('GET', '/api/accounts/profile', $auth);
 
             return $steps;
         });

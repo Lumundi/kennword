@@ -30,6 +30,7 @@ class EmergencyAccessTest extends DifferentialTestCase
     #[Parity('route:POST /api/emergency-access/{emer_id}/approve')]
     #[Parity('route:POST /api/emergency-access/{emer_id}/reject')]
     #[Parity('route:POST /api/emergency-access/{emer_id}/view')]
+    #[Parity('route:GET /api/emergency-access/{emer_id}/{cipher_id}/attachment/{attachment_id}')]
     public function test_viewing_without_mail(): void
     {
         $this->assertSameFlows(function (Server $server): array {
@@ -89,6 +90,12 @@ class EmergencyAccessTest extends DifferentialTestCase
             $steps['approve again'] = $server->send('POST', "{$access}/approve", $grantor);
 
             $steps['cipher'] = $server->json('POST', '/api/ciphers', OrganizationTest::note($grantorId, '2.note'), $grantor);
+            $cipherId = $steps['cipher']->jsonString('id');
+            $attachment = $server->json('POST', "/api/ciphers/{$cipherId}/attachment/v2", ['key' => '2.key', 'fileName' => '2.name', 'fileSize' => 5], $grantor)->jsonString('attachmentId');
+            $steps['attachment'] = $server->send('GET', "{$access}/{$cipherId}/attachment/{$attachment}", $grantee);
+            $steps['attachment as grantor'] = $server->send('GET', "{$access}/{$cipherId}/attachment/{$attachment}", $grantor);
+            $steps['unknown attachment'] = $server->send('GET', "{$access}/{$cipherId}/attachment/0123456789abcdef0123", $grantee);
+            $steps['attachment of an unknown cipher'] = $server->send('GET', "{$access}/{$unknown}/attachment/{$attachment}", $grantee);
             $steps['view'] = $server->send('POST', "{$access}/view", $grantee);
             $steps['view as grantor'] = $server->send('POST', "{$access}/view", $grantor);
             $steps['view with an invalid id'] = $server->send('POST', "{$base}/nope/view", $grantee);
@@ -97,6 +104,7 @@ class EmergencyAccessTest extends DifferentialTestCase
             $steps['trusted while approved'] = $server->send('GET', "{$base}/trusted", $grantor);
             $steps['granted while approved'] = $server->send('GET', "{$base}/granted", $grantee);
             $steps['reject the approved'] = $server->send('POST', "{$access}/reject", $grantor);
+            $steps['attachment after rejection'] = $server->send('GET', "{$access}/{$cipherId}/attachment/{$attachment}", $grantee);
             $steps['view after rejection'] = $server->send('POST', "{$access}/view", $grantee);
 
             $steps['delete an unknown'] = $server->send('DELETE', "{$base}/{$unknown}", $grantor);

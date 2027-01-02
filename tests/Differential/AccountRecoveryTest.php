@@ -3,6 +3,7 @@
 namespace Tests\Differential;
 
 use Tests\Attributes\Parity;
+use Tests\Support\EncryptionFixtures;
 
 /**
  * Account recovery on servers without mail, which Vaultwarden requires for
@@ -11,6 +12,44 @@ use Tests\Attributes\Parity;
 class AccountRecoveryTest extends DifferentialTestCase
 {
     private const string UNKNOWN = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+    #[Parity('route:POST /api/organizations/{org_id}/keys/organization-key-id')]
+    #[Parity('route:GET /api/organizations/{org_id}/private-key')]
+    #[Parity('route:GET /api/organizations/{org_id}/users/keys/pending-v2-upgrades')]
+    #[Parity('route:POST /api/organizations/{org_id}/users/keys/v2-upgrades')]
+    public function test_keys_of_the_organization_and_its_members(): void
+    {
+        $this->assertSameFlows(function (Server $server): array {
+            [$owner] = CipherTest::session($server, 'org-keys-owner@example.com');
+            [$member] = CipherTest::session($server, 'org-keys-member@example.com');
+            [$stranger] = CipherTest::session($server, 'org-keys-stranger@example.com');
+            $org = $server->json('POST', '/api/organizations', [...OrganizationTest::org(), 'keys' => ['encryptedPrivateKey' => '2.org-private', 'publicKey' => 'org-public']], $owner)->jsonString('id');
+            $memberId = OrganizationTest::addMember($server, $owner, $org, 'org-keys-member@example.com');
+            $base = "/api/organizations/{$org}";
+            $steps = [];
+
+            foreach (['owner' => $owner, 'member' => $member, 'stranger' => $stranger] as $name => $auth) {
+                $steps["public key as {$name}"] = $server->send('GET', "{$base}/public-key", $auth);
+                $steps["private key as {$name}"] = $server->send('GET', "{$base}/private-key", $auth);
+                $steps["pending upgrades as {$name}"] = $server->send('GET', "{$base}/users/keys/pending-v2-upgrades", $auth);
+            }
+            $steps['a bad key id'] = $server->json('POST', "{$base}/keys/organization-key-id", ['organizationKeyId' => 'x'], $owner);
+            $steps['key id as member'] = $server->json('POST', "{$base}/keys/organization-key-id", ['organizationKeyId' => EncryptionFixtures::KEY_ID], $member);
+            $steps['key id'] = $server->json('POST', "{$base}/keys/organization-key-id", ['organizationKeyId' => EncryptionFixtures::KEY_ID], $owner);
+            $steps['the same key id'] = $server->json('POST', "{$base}/keys/organization-key-id", ['organizationKeyId' => EncryptionFixtures::KEY_ID], $owner);
+            $steps['another key id'] = $server->json('POST', "{$base}/keys/organization-key-id", ['organizationKeyId' => EncryptionFixtures::NEW_KEY_ID], $owner);
+
+            $upgrade = ['organizationUserId' => $memberId, 'userKeyId' => EncryptionFixtures::KEY_ID, 'accountRecoveryKey' => '4.YWJjZA=='];
+            $steps['no upgrades'] = $server->json('POST', "{$base}/users/keys/v2-upgrades", ['upgrades' => []], $owner);
+            $steps['the same member twice'] = $server->json('POST', "{$base}/users/keys/v2-upgrades", ['upgrades' => [$upgrade, $upgrade]], $owner);
+            $steps['a broken recovery key'] = $server->json('POST', "{$base}/users/keys/v2-upgrades", ['upgrades' => [[...$upgrade, 'accountRecoveryKey' => '4.YWJjZB==']]], $owner);
+            $steps['an unknown member'] = $server->json('POST', "{$base}/users/keys/v2-upgrades", ['upgrades' => [[...$upgrade, 'organizationUserId' => self::UNKNOWN]]], $owner);
+            $steps['upgrades as member'] = $server->json('POST', "{$base}/users/keys/v2-upgrades", ['upgrades' => [$upgrade]], $member);
+            $steps['nothing pending'] = $server->json('POST', "{$base}/users/keys/v2-upgrades", ['upgrades' => [$upgrade]], $owner);
+
+            return $steps;
+        });
+    }
 
     #[Parity('route:PUT /api/organizations/{org_id}/users/{member_id}/recover-account')]
     #[Parity('route:GET /api/organizations/{org_id}/users/{member_id}/reset-password-details')]

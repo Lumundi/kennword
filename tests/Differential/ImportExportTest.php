@@ -24,15 +24,15 @@ class ImportExportTest extends DifferentialTestCase
             $import = "/api/ciphers/import-organization?organizationId={$org}";
             $steps = [];
 
+            $steps['import with a broken one'] = $server->json('POST', $import, ['ciphers' => [OrganizationTest::note($ownerUserId, '2.one'), ['type' => 1, 'name' => '2.broken']],
+                'collections' => [], 'collectionRelationships' => []], $owner);
             $steps['import'] = $server->json('POST', $import, [
                 'ciphers' => [
                     OrganizationTest::note($ownerUserId, '2.one', ['folderId' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']),
                     OrganizationTest::note($ownerUserId, '2.two', ['organizationId' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']),
-                    // Broken ones are skipped.
-                    ['type' => 1, 'name' => '2.broken', 'encryptedFor' => $ownerUserId],
                 ],
                 'collections' => [['name' => '2.ignored', 'id' => $first], ['name' => '2.new', 'externalId' => 'ext', 'groups' => [], 'users' => []]],
-                'collectionRelationships' => [['key' => 0, 'value' => 0], ['key' => 1, 'value' => 1], ['key' => 0, 'value' => 1], ['key' => 2, 'value' => 1]],
+                'collectionRelationships' => [['key' => 0, 'value' => 0], ['key' => 1, 'value' => 1], ['key' => 0, 'value' => 1]],
             ], $owner);
             $steps['organization details'] = self::sortedCollectionIds(OrganizationTest::byName($server->send('GET', "/api/ciphers/organization-details?organizationId={$org}", $owner)));
             $steps['collections'] = OrganizationTest::byName($server->send('GET', "/api/organizations/{$org}/collections", $owner));

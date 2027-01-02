@@ -3,6 +3,7 @@
 namespace Tests\Differential;
 
 use Tests\Attributes\Parity;
+use Tests\Support\EncryptionFixtures;
 
 /**
  * What users do with their account and devices: the server config, the
@@ -136,13 +137,19 @@ class AccountManagementTest extends DifferentialTestCase
             $steps['kdf with too much memory'] = $server->json('POST', '/api/accounts/kdf', $kdfChange([...$argon, 'kdfMemory' => 2048]), $auth);
             $steps['kdf with too much parallelism'] = $server->json('POST', '/api/accounts/kdf', $kdfChange([...$argon, 'kdfParallelism' => 17]), $auth);
             $steps['kdf'] = $server->json('POST', '/api/accounts/kdf', $kdfChange($argon), $auth);
+            // The sessions stay.
+            $steps['session after kdf'] = $server->send('GET', '/api/accounts/profile', $auth);
             $steps['prelogin after kdf'] = $server->json('POST', '/identity/accounts/prelogin', ['email' => $email]);
             $login = $server->form('/identity/connect/token', LoginTest::loginFields($email, 'argon-hash'));
             $steps['login after kdf'] = $login;
             $auth = ['Authorization' => 'Bearer '.$login->jsonString('access_token'), 'Accept' => 'application/json'];
 
             $steps['user key id'] = $server->json('POST', '/api/accounts/key-management/user-key-id', ['userKeyId' => 'key-id'], $auth);
-            $steps['user key id again'] = $server->json('POST', '/api/accounts/key-management/user-key-id', ['userKeyId' => 'other'], $auth);
+            $steps['valid user key id'] = $server->json('POST', '/api/accounts/key-management/user-key-id', ['userKeyId' => EncryptionFixtures::KEY_ID], $auth);
+            $steps['user key id again'] = $server->json('POST', '/api/accounts/key-management/user-key-id', ['userKeyId' => EncryptionFixtures::NEW_KEY_ID], $auth);
+            $change = $kdfChange($argon, 'argon-hash');
+            $steps['kdf with another user key'] = $server->json('POST', '/api/accounts/kdf', [...$change, 'unlockData' => [...$change['unlockData'], 'containedKeyId' => EncryptionFixtures::NEW_KEY_ID]], $auth);
+            $steps['sync'] = OrganizationTest::sortedSync($server->send('GET', '/api/sync?excludeDomains=true', $auth));
             $steps['profile'] = $server->send('GET', '/api/accounts/profile', $auth);
 
             $steps['security stamp with a wrong password'] = $server->json('POST', '/api/accounts/security-stamp', ['masterPasswordHash' => 'wrong'], $auth);
@@ -171,6 +178,8 @@ class AccountManagementTest extends DifferentialTestCase
                     'masterPasswordUnlockData' => ['kdfType' => 0, 'kdfIterations' => 600000, 'kdfParallelism' => null, 'kdfMemory' => null,
                         'email' => $email, 'masterKeyAuthenticationHash' => 'rotated-hash', 'masterKeyEncryptedUserKey' => '2.rotated-key'],
                     'organizationAccountRecoveryUnlockData' => [],
+                    'passkeyUnlockData' => [],
+                    'deviceKeyUnlockData' => [],
                 ],
                 'accountKeys' => ['userKeyEncryptedAccountPrivateKey' => '2.rotated-private-key', 'accountPublicKey' => 'public-key'],
                 'accountData' => [
@@ -190,12 +199,85 @@ class AccountManagementTest extends DifferentialTestCase
             $steps['missing cipher'] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'accountData' => [...$rotation['accountData'], 'ciphers' => []]], $auth);
             $steps['missing folder'] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'accountData' => [...$rotation['accountData'], 'folders' => []]], $auth);
             $steps['missing send'] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys', [...$rotation, 'accountData' => [...$rotation['accountData'], 'sends' => []]], $auth);
+            $withUnlock = static fn (array $change): array => [...$rotation, 'accountUnlockData' => [...$rotation['accountUnlockData'],
+                'masterPasswordUnlockData' => [...$rotation['accountUnlockData']['masterPasswordUnlockData'], ...$change]]];
+            foreach ([
+                'another kdf' => ['kdfIterations' => 700000],
+                'memory for PBKDF2' => ['kdfMemory' => 64],
+                'an unknown kdf' => ['kdfType' => 7],
+                'no email address' => ['email' => 'nobody'],
+                'a long hint' => ['masterPasswordHint' => str_repeat('h', 51)],
+                'an unexpected key id' => ['containedKeyId' => EncryptionFixtures::KEY_ID],
+                'a bad key id' => ['containedKeyId' => 'x'],
+            ] as $name => $change) {
+                $steps["rotation with {$name}"] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys', $withUnlock($change), $auth);
+            }
+            $steps['private key of a v2 account'] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys',
+                ['accountKeys' => ['userKeyEncryptedAccountPrivateKey' => '7.x', 'accountPublicKey' => 'public-key']] + $rotation, $auth);
             $steps['without account data'] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys', ['accountData' => null] + $rotation, $auth);
             $steps['rotate'] = $server->json('POST', '/api/accounts/key-management/rotate-user-account-keys', $rotation, $auth);
             $steps['old session'] = $server->send('GET', '/api/accounts/profile', $auth);
             $steps['login'] = $login = $server->form('/identity/connect/token', LoginTest::loginFields($email, 'rotated-hash'));
             $auth = ['Authorization' => 'Bearer '.$login->jsonString('access_token'), 'Accept' => 'application/json'];
             $steps['sync'] = OrganizationTest::sortedSync($server->send('GET', '/api/sync', $auth));
+
+            return $steps;
+        });
+    }
+
+    #[Parity('route:GET /api/accounts/key-management/key-rotation-data')]
+    #[Parity('route:POST /api/accounts/key-management/rotate-user-keys')]
+    #[Parity('route:GET /api/users/{user_id}/keys')]
+    public function test_the_upgrade_to_v2_encryption(): void
+    {
+        $this->assertSameFlows(function (Server $server): array {
+            $email = 'account-upgrade@example.com';
+            [$auth, $userId] = CipherTest::session($server, $email);
+            $cipherId = CipherTest::note($server, $auth, $userId, '2.note');
+            $server->json('POST', '/api/organizations', [...OrganizationTest::org(), 'keys' => ['encryptedPrivateKey' => '2.org-private', 'publicKey' => 'org-public']], $auth);
+            $path = '/api/accounts/key-management/rotate-user-keys';
+            $blob = '{"format_version":1,"sealed":"abc"}';
+            $kdf = ['kdfType' => 0, 'iterations' => 600000, 'memory' => null, 'parallelism' => null];
+            $rotation = [
+                'wrappedAccountCryptographicState' => EncryptionFixtures::v2Keys(),
+                'unlockData' => ['emergencyAccessUnlockData' => [], 'organizationAccountRecoveryUnlockData' => [], 'passkeyUnlockData' => [], 'deviceKeyUnlockData' => [],
+                    'v2UpgradeToken' => ['wrappedUserKey1' => '7.one', 'wrappedUserKey2' => '2.two']],
+                'accountData' => ['ciphers' => [['id' => $cipherId, 'type' => 2, 'data' => $blob, 'key' => '7.cipher-key']], 'folders' => [], 'sends' => []],
+                'unlockMethodData' => ['unlockMethod' => 1, 'masterPasswordUnlockData' => ['salt' => $email, 'kdf' => $kdf, 'masterKeyWrappedUserKey' => '7.a2V5',
+                    'containedKeyId' => EncryptionFixtures::KEY_ID]],
+                'newUserKeyId' => EncryptionFixtures::KEY_ID,
+            ];
+            $steps = [];
+
+            $steps['rotation data'] = $server->send('GET', '/api/accounts/key-management/key-rotation-data', $auth);
+            $steps['rotation data without session'] = $server->send('GET', '/api/accounts/key-management/key-rotation-data', ['Accept' => 'application/json']);
+            $steps['public keys of a v1 account'] = $server->send('GET', "/api/users/{$userId}/keys", $auth);
+            $steps['public keys of nobody'] = $server->send('GET', '/api/users/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/keys', $auth);
+
+            foreach ([['unlockMethod' => 0], ['unlockMethod' => 2, 'keyConnectorKeyWrappedUserKey' => 'x'], ['unlockMethod' => 9], ['unlockMethod' => 1]] as $index => $method) {
+                $steps["unlock method {$index}"] = $server->json('POST', $path, [...$rotation, 'unlockMethodData' => $method], $auth);
+            }
+            $accountData = static fn (array $ciphers): array => ['ciphers' => $ciphers, 'folders' => [], 'sends' => []];
+            $steps['no ciphers'] = $server->json('POST', $path, [...$rotation, 'accountData' => $accountData([])], $auth);
+            $steps['a cipher without id'] = $server->json('POST', $path, [...$rotation, 'accountData' => $accountData([['type' => 2, 'data' => $blob]])], $auth);
+            $steps['an invalid cipher'] = $server->json('POST', $path, [...$rotation, 'accountData' => $accountData([['id' => $cipherId, 'type' => 9, 'name' => '']])], $auth);
+            $steps['an empty upgrade token'] = $server->json('POST', $path, [...$rotation, 'unlockData' => [...$rotation['unlockData'], 'v2UpgradeToken' => ['wrappedUserKey1' => '', 'wrappedUserKey2' => 'x']]], $auth);
+            $steps['keys wrapped by a v1 key'] = $server->json('POST', $path, [...$rotation, 'wrappedAccountCryptographicState' => EncryptionFixtures::v2Keys('2.x')], $auth);
+            $steps['another key id'] = $server->json('POST', $path, [...$rotation, 'newUserKeyId' => EncryptionFixtures::NEW_KEY_ID], $auth);
+            $steps['upgrade'] = $server->json('POST', $path, $rotation, $auth);
+            $steps['sync of the same session'] = OrganizationTest::sortedSync($server->send('GET', '/api/sync?excludeDomains=true', $auth));
+            $steps['public keys'] = $server->send('GET', "/api/users/{$userId}/keys", $auth);
+            $steps['keys'] = $server->send('GET', '/api/accounts/keys', $auth);
+            $steps['login'] = $server->form('/identity/connect/token', LoginTest::loginFields($email));
+
+            $next = [...$rotation, 'wrappedAccountCryptographicState' => EncryptionFixtures::v2Keys('7.bmV4dA=='), 'oldUserKeyId' => EncryptionFixtures::NEW_KEY_ID];
+            $steps['from a replaced key'] = $server->json('POST', $path, $next, $auth);
+            $other = EncryptionFixtures::v2Keys();
+            $other['signatureKeyPair']['verifyingKey'] = 'another';
+            $steps['another verifying key'] = $server->json('POST', $path, [...$rotation, 'wrappedAccountCryptographicState' => $other], $auth);
+            $steps['rotation'] = $server->json('POST', $path, [...$next, 'oldUserKeyId' => EncryptionFixtures::KEY_ID], $auth);
+            // The access token runs out by itself.
+            $steps['session after the rotation'] = $server->send('GET', '/api/accounts/profile', $auth);
 
             return $steps;
         });

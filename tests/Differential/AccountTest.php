@@ -45,19 +45,18 @@ class AccountTest extends DifferentialTestCase
         });
     }
 
-    public function test_keys_of_a_user_without_key_pair(): void
+    public function test_registration_needs_keys(): void
     {
         $this->assertSameFlows(function (Server $server): array {
             $token = $server->json('POST', '/identity/accounts/register/send-verification-email', ['email' => 'nokeys@example.com'], ['Accept' => 'application/json']);
-            $server->json('POST', '/identity/accounts/register/finish', ['email' => 'nokeys@example.com', 'emailVerificationToken' => $token->json(),
-                'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'client-hash', 'key' => 'user-key']);
-            $login = $server->form('/identity/connect/token', LoginTest::loginFields('nokeys@example.com'));
-            $auth = ['Authorization' => 'Bearer '.$login->jsonString('access_token')];
+            $register = ['email' => 'nokeys@example.com', 'emailVerificationToken' => $token->json(),
+                'kdf' => 0, 'kdfIterations' => 600000, 'masterPasswordHash' => 'client-hash', 'key' => 'user-key'];
 
+            // Only a first SSO login makes an account without keys (SsoTest).
             return [
-                'keys' => $server->send('GET', '/api/accounts/keys', $auth),
-                'set keys' => $server->json('POST', '/api/accounts/keys', ['encryptedPrivateKey' => 'private', 'publicKey' => 'public'], $auth),
-                'keys afterwards' => $server->send('GET', '/api/accounts/keys', $auth),
+                'without keys' => $server->json('POST', '/identity/accounts/register/finish', $register),
+                'v1 account keys' => $server->json('POST', '/identity/accounts/register/finish', [...$register,
+                    'accountKeys' => ['userKeyEncryptedAccountPrivateKey' => '2.private', 'accountPublicKey' => 'public']]),
             ];
         });
     }

@@ -43,6 +43,7 @@ class AttachmentTest extends DifferentialTestCase
             $steps['get of another cipher'] = $server->send('GET', "/api/ciphers/{$unknown}/attachment/{$attachmentId}", $auth);
             $steps['get invalid id'] = $server->send('GET', "/api/ciphers/{$cipherId}/attachment/not_an_id", $auth);
             $steps['cipher'] = $server->send('GET', "/api/ciphers/{$cipherId}", $auth);
+            $steps['admin view of a personal cipher'] = $server->send('GET', "/api/ciphers/{$cipherId}/attachment/{$attachmentId}/admin", $auth);
 
             $url = (string) parse_url($attachment->jsonString('url'), PHP_URL_PATH);
             $token = (string) parse_url($attachment->jsonString('url'), PHP_URL_QUERY);
