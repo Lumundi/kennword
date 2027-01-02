@@ -53,7 +53,9 @@ class PolicyTest extends TestCase
         $org = $this->createOrganization();
         $policies = "/api/organizations/{$org}/policies";
 
-        $this->get($policies, $this->owner)->assertExactJson(['continuationToken' => null, 'data' => [], 'object' => 'list']);
+        // Only the Send controls policy, derived from the legacy ones until it is saved.
+        $this->get($policies, $this->owner)->assertJsonPath('object', 'list')->assertJsonPath('continuationToken', null)
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.type', 21)->assertJsonPath('data.0.enabled', false);
         $this->get("{$policies}/8", $this->owner)->assertJsonPath('enabled', false)->assertJsonPath('data', null)->assertJsonPath('canToggleState', true);
         $this->get("{$policies}/4", $this->owner)->assertStatus(400)->assertJsonPath('message', 'Invalid or unsupported policy type');
         $this->get("{$policies}/+02", $this->owner)->assertStatus(200)->assertJsonPath('type', 2);
@@ -70,7 +72,9 @@ class PolicyTest extends TestCase
         $this->assertSame('null', OrgPolicy::findByOrgAndType($org, 2)?->data);
         $this->assertSame(1, OrgPolicy::query()->count());
 
-        $this->get($policies, $this->owner)->assertJsonCount(1, 'data');
+        $this->get($policies, $this->owner)->assertJsonCount(2, 'data');
+        // Autotype GA has no logic of its own.
+        $this->putJson("{$policies}/23", ['policy' => ['enabled' => true, 'data' => null]], $this->owner)->assertStatus(200)->assertJsonPath('type', 23);
         $this->get("{$policies}/master-password", $this->owner)->assertJsonPath('type', 1)->assertJsonPath('enabled', false);
         $this->get('/api/organizations/00000000-01DC-01DC-01DC-000000000000/policies/master-password')
             ->assertJsonPath('organizationId', '00000000-01DC-01DC-01DC-000000000000');
@@ -122,6 +126,92 @@ class PolicyTest extends TestCase
         $put(22, false, null)->assertStatus(200);
         $put(3, false, null)->assertStatus(200);
         $this->assertSame([false, false], [OrgPolicy::findByOrgAndType($org, 3)?->enabled, OrgPolicy::findByOrgAndType($org, 22)?->enabled]);
+    }
+
+    public function test_send_controls_are_checked_when_saved(): void
+    {
+        $org = $this->createOrganization();
+        $put = fn (int $type, mixed $data, bool $enabled = true): TestResponse => $this->putJson("/api/organizations/{$org}/policies/{$type}",
+            ['policy' => ['enabled' => $enabled, 'data' => $data]], $this->owner);
+        $invalid = 'Invalid Send controls policy data: ';
+
+        foreach ([
+            [[true], 'Invalid policy data'],
+            ['text', 'Invalid policy data'],
+            [['disableSend' => null], $invalid.'invalid type: null, expected a boolean'],
+            [['disableSend' => 'x"y'], $invalid.'invalid type: string "x\\"y", expected a boolean'],
+            [['whoCanAccess' => 1.5], $invalid.'invalid type: floating point `1.5`, expected i32'],
+            [['deletionHours' => 2_147_483_648], $invalid.'invalid value: integer `2147483648`, expected i32'],
+            [['allowedDomains' => 5], $invalid.'invalid type: integer `5`, expected a string'],
+            [['allowedSendTypes' => true], $invalid.'invalid type: boolean `true`, expected a sequence'],
+            [['allowedSendTypes' => [0, null]], $invalid.'invalid type: null, expected i32'],
+            [['DisableSend' => true, 'disableSend' => true], $invalid.'duplicate field `disableSend`'],
+            [['whoCanAccess' => 3], 'Invalid Send controls access type'],
+            [['whoCanAccess' => 1, 'allowedDomains' => 'example.com'], 'Allowed domains can only be set when the required access type is set to specific people'],
+            [['deletionHours' => 0], 'The maximum lifetime of a Send has to be at least one hour'],
+            [['allowedSendTypes' => []], 'The allowed Send types have to include Text or File'],
+            [['allowedSendTypes' => [2]], 'The allowed Send types have to include Text or File'],
+            [['allowedSendTypes' => [0, 3]], 'The allowed Send types have to include Text or File'],
+            [['whoCanAccess' => 2, 'allowedDomains' => 'example.com, localhost'], 'Invalid allowed Send domain: "localhost". Specify a DNS name with at least two labels.'],
+            [['whoCanAccess' => 2, 'allowedDomains' => '10.0.0.1'], 'Invalid allowed Send domain: "10.0.0.1". Specify a DNS name with at least two labels.'],
+            [['whoCanAccess' => 2, 'allowedDomains' => 'ex%61mple.com'], 'Invalid allowed Send domain: "ex%61mple.com". Specify a DNS name with at least two labels.'],
+            [['whoCanAccess' => 2, 'allowedDomains' => '@example.com'], 'Invalid allowed Send domain: "@example.com". Specify a DNS name with at least two labels.'],
+            [['whoCanAccess' => 2], "Email is disabled on this server, so Sends with email verification can't be required"],
+        ] as [$data, $message]) {
+            $put(21, $data)->assertStatus(400)->assertJsonPath('message', $message);
+        }
+        $put(7, ['disableHideEmail' => 'yes'])->assertStatus(400)->assertJsonPath('message', 'Invalid data for SendOptions policy.');
+        $put(6, [1])->assertStatus(400)->assertJsonPath('message', 'Invalid policy data');
+        $this->assertSame(0, OrgPolicy::query()->count());
+
+        // Without mail, specific people cannot be required, but the policy can be saved turned off.
+        $put(21, ['whoCanAccess' => 2, 'allowedDomains' => 'Example.com., ,'], false)->assertStatus(200)->assertJsonPath('data.allowedDomains', 'Example.com., ,');
+        $put(21, ['DisableHideEmail' => true, 'deletionHours' => 48, 'allowedSendTypes' => [0, 2], 'other' => 1])->assertStatus(200)
+            ->assertJsonPath('enabled', true)
+            ->assertJsonPath('data', ['allowedDomains' => null, 'allowedSendTypes' => [0, 2], 'deletionHours' => 48, 'disableHideEmail' => true, 'disableSend' => false, 'whoCanAccess' => null]);
+    }
+
+    public function test_send_policies_mirror_each_other(): void
+    {
+        $org = $this->createOrganization();
+        $put = fn (int $type, bool $enabled, mixed $data = null): TestResponse => $this->putJson("/api/organizations/{$org}/policies/{$type}",
+            ['policy' => ['enabled' => $enabled, 'data' => $data]], $this->owner)->assertStatus(200);
+        $state = static function (int $type) use ($org): array {
+            $policy = OrgPolicy::findByOrgAndType($org, $type);
+
+            return [$policy?->enabled, $policy === null ? null : json_decode($policy->data, true)];
+        };
+
+        // Rows of an older version, without Send controls: what is enforced shows, and a stored but disabled option does not.
+        OrgPolicy::new($org, OrgPolicy::TYPE_SEND_OPTIONS, false, '{"disableHideEmail":true}')->save();
+        $this->get("/api/organizations/{$org}/policies/21", $this->owner)->assertJsonPath('enabled', false)->assertJsonPath('data.disableHideEmail', false);
+        OrgPolicy::new($org, OrgPolicy::TYPE_DISABLE_SEND, true, 'null')->save();
+        $this->get("/api/organizations/{$org}/policies/21", $this->owner)->assertJsonPath('enabled', true)
+            ->assertJsonPath('data', ['allowedDomains' => null, 'allowedSendTypes' => null, 'deletionHours' => null, 'disableHideEmail' => false, 'disableSend' => true, 'whoCanAccess' => null]);
+        $this->get("/api/organizations/{$org}/policies", $this->owner)->assertJsonCount(3, 'data')->assertJsonPath('data.2.type', 21)->assertJsonPath('data.2.enabled', true);
+        $this->assertNull(OrgPolicy::findByOrgAndType($org, 21));
+
+        // Send controls to the legacy ones.
+        $put(21, true, ['disableHideEmail' => true, 'whoCanAccess' => 1]);
+        $this->assertSame([false, null], $state(6));
+        $this->assertSame([true, ['disableHideEmail' => true]], $state(7));
+        $put(21, false, ['disableHideEmail' => true, 'disableSend' => true, 'whoCanAccess' => 1]);
+        $this->assertSame([false, null], $state(6));
+        $this->assertSame([false, ['disableHideEmail' => true]], $state(7));
+
+        // And back: the rest of Send controls stays, and turning a legacy one off does not turn it off.
+        $put(6, true);
+        $this->assertSame([true, ['disableSend' => true, 'disableHideEmail' => false, 'whoCanAccess' => 1, 'allowedDomains' => null, 'deletionHours' => null, 'allowedSendTypes' => null]], $state(21));
+        $put(7, true, ['disableHideEmail' => true]);
+        $put(6, false);
+        $this->assertSame([true, ['disableSend' => false, 'disableHideEmail' => true, 'whoCanAccess' => 1, 'allowedDomains' => null, 'deletionHours' => null, 'allowedSendTypes' => null]], $state(21));
+        $put(7, false, ['disableHideEmail' => true]);
+        $this->assertTrue($state(21)[0]);
+        $this->get("/api/organizations/{$org}/policies", $this->owner)->assertJsonCount(3, 'data');
+
+        // Other policies mirror nothing.
+        $put(2, true);
+        $this->assertSame(4, OrgPolicy::query()->count());
     }
 
     public function test_policies_by_invitation_token(): void

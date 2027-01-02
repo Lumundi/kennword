@@ -19,8 +19,8 @@ use App\Http\HttpStatus;
 use App\Http\Json;
 use App\Models\Attachment;
 use App\Models\Device;
-use App\Models\OrgPolicy;
 use App\Models\Send;
+use App\Models\SendControls;
 use App\Notifications\Notify;
 use App\Support\CheckedInt;
 use App\Support\Dates;
@@ -478,20 +478,16 @@ final readonly class SendsController
     }
 
     /**
-     * Checks the Send as it would be saved. Neither the Disable Send policy
-     * nor SENDS_ALLOWED=false allow creating or changing Sends, and the Send
-     * Options policy may forbid hiding the email address; deleting a Send
-     * stays possible.
+     * Checks the Send as it would be saved against SENDS_ALLOWED and the Send
+     * policies. Deleting a Send is always allowed.
      *
      * @throws ApiError
      */
     private function enforceSendPolicy(Send $send, Headers $headers): void
     {
-        if (! $this->config->bool('sends_allowed') || OrgPolicy::isApplicableToUser($headers->user->uuid, OrgPolicy::TYPE_DISABLE_SEND)) {
+        if (! $this->config->bool('sends_allowed')) {
             throw ApiError::message('Due to an Enterprise Policy, you are only able to delete an existing Send.');
         }
-        if ($send->hide_email && OrgPolicy::isHideEmailDisabled($headers->user->uuid)) {
-            throw ApiError::message('Due to an Enterprise Policy, you are not allowed to hide your email address from recipients when creating or editing a Send.');
-        }
+        SendControls::check($headers->user->uuid, $send);
     }
 }

@@ -358,9 +358,95 @@ class SendTest extends TestCase
         $this->postJson('/api/sends', $this->text(), $this->auth)->assertStatus(400)
             ->assertJsonPath('message', 'Due to an Enterprise Policy, you are only able to delete an existing Send.');
 
-        // Admins are exempt.
-        DB::table('users_organizations')->where('org_uuid', $org)->update(['atype' => Membership::TYPE_ADMIN]);
+        // Admins are exempt, and whoever has not accepted or is revoked.
+        foreach ([['atype' => Membership::TYPE_ADMIN], ['status' => Membership::STATUS_INVITED], ['status' => Membership::STATUS_CONFIRMED - 128]] as $exempt) {
+            DB::table('users_organizations')->where('org_uuid', $org)->update(['atype' => Membership::TYPE_USER, 'status' => Membership::STATUS_CONFIRMED, ...$exempt]);
+            $this->postJson('/api/sends', $this->text(['hideEmail' => true]), $this->auth)->assertStatus(200);
+        }
+        DB::table('users_organizations')->where('org_uuid', $org)->update(['atype' => Membership::TYPE_MANAGER, 'status' => Membership::STATUS_ACCEPTED]);
+        $this->postJson('/api/sends', $this->text(), $this->auth)->assertStatus(400);
+    }
+
+    public function test_send_controls(): void
+    {
+        $this->app->instance(Transport::class, new MailTransportFake);
+        $this->changeVaultwardenEnvironment(['SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com']);
+        $open = $this->string($this->postJson('/api/sends', $this->text(), $this->auth)->json('id'));
+        $protected = $this->string($this->postJson('/api/sends', $this->text(['password' => 'pw']), $this->auth)->json('id'));
+        $file = $this->postJson('/api/sends/file/v2', $this->file('2.f', 5), $this->auth);
+        $policy = $this->sendControls(['whoCanAccess' => 1]);
+        $refused = fn (TestResponse $response, string $message): TestResponse => $response->assertStatus(400)->assertJsonPath('message', $message);
+
+        $password = 'Due to an Enterprise policy your Sends must be protected by password';
+        $refused($this->postJson('/api/sends', $this->text(), $this->auth), $password);
+        $refused($this->postJson('/api/sends/file/v2', $this->file('2.f', 5), $this->auth), $password);
+        $refused($this->upload("/api{$this->string($file->json('url'))}", UploadedFile::fake()->createWithContent('2.f', 'hello')), $password);
+        $refused($this->putJson("/api/sends/{$open}", $this->text(), $this->auth), $password);
+        $refused($this->put("/api/sends/{$protected}/remove-password", [], $this->auth), $password);
+        $this->assertNotNull(Send::findByUuid($protected)?->password_hash);
+        // The stored password is enough.
+        $this->putJson("/api/sends/{$protected}", $this->text(['authType' => Send::AUTH_PASSWORD]), $this->auth)->assertStatus(200);
+
+        $policy(['whoCanAccess' => 2, 'allowedDomains' => 'Example.com, müller.de']);
+        $refused($this->postJson('/api/sends', $this->text(['password' => 'pw']), $this->auth), 'Due to an Enterprise policy your Sends must be protected by email verification');
+        $refused($this->postJson('/api/sends', $this->text(['emails' => ' , ,']), $this->auth), 'Due to an Enterprise policy your Sends must be protected by email verification');
+        $domains = 'Due to an Enterprise policy your Sends must be protected by email verification and access granted only to the following domain(s): Example.com, müller.de';
+        foreach (['kim@example.org', 'kim@example.com, eve@notexample.com', 'kim@example.com.evil.org', 'kim@example.com@evil.org'] as $emails) {
+            $this->postJson('/api/sends', $this->text(['emails' => $emails]), $this->auth)->assertStatus(400);
+        }
+        $refused($this->postJson('/api/sends', $this->text(['emails' => 'kim@example.com, eve@notexample.com']), $this->auth), $domains);
+        foreach (['kim', 'Kim <kim@example.com>', 'kim@example.com.', 'kim@exam%70le.com', "kim@example.com\neve@evil.org", '"a,b"@example.com'] as $emails) {
+            $refused($this->postJson('/api/sends', $this->text(['emails' => $emails]), $this->auth), 'Invalid email address format.');
+        }
+        $this->postJson('/api/sends', $this->text(['emails' => 'Kim@EXAMPLE.com, jörg@mail.müller.de, a@xn--mller-kva.de,']), $this->auth)->assertStatus(200);
+
+        // Each organization must allow each recipient.
+        $second = $this->sendControls(['whoCanAccess' => 2, 'allowedDomains' => 'sub.example.com']);
+        $refused($this->postJson('/api/sends', $this->text(['emails' => 'kim@example.com']), $this->auth),
+            'Due to an Enterprise policy your Sends must be protected by email verification and access granted only to the following domain(s): sub.example.com');
+        $this->postJson('/api/sends', $this->text(['emails' => 'kim@sub.example.com']), $this->auth)->assertStatus(200);
+
+        // The strictest of the others wins.
+        $policy(['deletionHours' => 48, 'allowedSendTypes' => [0, 1]]);
+        $second(['deletionHours' => 720, 'allowedSendTypes' => [0, 2]]);
+        $refused($this->postJson('/api/sends/file/v2', $this->file('2.f', 5), $this->auth), 'Due to an Enterprise policy your Sends must be of the following types: Text');
+        $days = 'Due to an Enterprise policy your Sends must have deletion dates no more than 2 days from their creation dates';
+        $refused($this->postJson('/api/sends', $this->text(), $this->auth), $days);
+        $in = static fn (string $time): array => ['deletionDate' => Dates::format(Dates::now()->modify($time))];
+        $this->postJson('/api/sends', $this->text($in('+48 hours +30 seconds')), $this->auth)->assertStatus(200);
+        $refused($this->postJson('/api/sends', $this->text($in('+48 hours +90 seconds')), $this->auth), $days);
+        $second(['deletionHours' => 1]);
+        $refused($this->postJson('/api/sends', $this->text(), $this->auth), 'Due to an Enterprise policy your Sends must have deletion dates no more than 1 hour from their creation dates');
+
+        // Data that cannot be read blocks Sends; deleting them stays possible.
+        foreach (['nope', '{"whoCanAccess":9}', '{"disableSend":1}'] as $data) {
+            DB::table('org_policies')->update(['data' => $data]);
+            $refused($this->postJson('/api/sends', $this->text(), $this->auth), 'Due to an Enterprise Policy, you are only able to delete an existing Send.');
+        }
+        $this->delete("/api/sends/{$open}", [], $this->auth)->assertStatus(200);
+        DB::table('org_policies')->update(['atype' => OrgPolicy::TYPE_SEND_OPTIONS, 'data' => '{"disableHideEmail":1}']);
+        $this->postJson('/api/sends', $this->text(['hideEmail' => true]), $this->auth)->assertStatus(400);
+        $this->postJson('/api/sends', $this->text(), $this->auth)->assertStatus(200);
+        DB::table('org_policies')->update(['enabled' => false]);
         $this->postJson('/api/sends', $this->text(['hideEmail' => true]), $this->auth)->assertStatus(200);
+    }
+
+    /**
+     * An organization of which the user is a member, with a Send controls policy.
+     *
+     * @param  array<string, mixed>  $data
+     * @return callable(array<string, mixed>): void Changes the data
+     */
+    private function sendControls(array $data): callable
+    {
+        $org = Random::uuid();
+        DB::table('users_organizations')->insert(['uuid' => Random::uuid(), 'user_uuid' => $this->user->uuid, 'org_uuid' => $org,
+            'access_all' => false, 'akey' => '2.k', 'status' => Membership::STATUS_CONFIRMED, 'atype' => Membership::TYPE_USER]);
+        OrgPolicy::new($org, OrgPolicy::TYPE_SEND_CONTROLS, true, (string) json_encode($data))->save();
+
+        return static function (array $data) use ($org): void {
+            DB::table('org_policies')->where('org_uuid', $org)->update(['data' => json_encode($data)]);
+        };
     }
 
     /**

@@ -135,6 +135,8 @@ class MigrationTest extends TestCase
         // Fill Assist (Vaultwarden 1.37.5) needs the single organization policy.
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/3", ['policy' => ['enabled' => true, 'data' => null]]));
         $this->ok($this->put('owner', "/api/organizations/{$org}/policies/22", ['policy' => ['enabled' => true, 'data' => ['rulesUrl' => 'https://rules.example/feed']]]));
+        // Send controls, which the server derives with a new id for every answer until it is saved.
+        $this->ok($this->put('owner', "/api/organizations/{$org}/policies/21", ['policy' => ['enabled' => true, 'data' => ['whoCanAccess' => 1, 'deletionHours' => 720, 'allowedSendTypes' => [0, 1]]]]));
         $this->ok($this->put('member', "/api/organizations/{$org}/users/{$this->installation->string('member.id')}/reset-password-enrollment",
             ['resetPasswordKey' => '4.reset-key', 'masterPasswordHash' => $this->password('member')]));
         $this->installation->set('org.key', $this->ok($this->post('owner', "/api/organizations/{$org}/api-key", ['masterPasswordHash' => $this->password('owner')]))->jsonString('apiKey'));

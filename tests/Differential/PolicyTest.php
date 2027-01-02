@@ -113,6 +113,86 @@ class PolicyTest extends DifferentialTestCase
         });
     }
 
+    /**
+     * Send controls (21) and the legacy Disable Send (6) and Send Options (7):
+     * what may be saved, how they mirror each other, and what the members'
+     * Sends must look like. Email verification is in SendTest.
+     */
+    #[Parity('route:PUT /api/organizations/{org_id}/policies/{pol_type}')]
+    #[Parity('route:POST /api/sends')]
+    public function test_send_policies(): void
+    {
+        $this->assertSameFlows(function (Server $server): array {
+            [$owner] = CipherTest::session($server, 'send-policies-owner@example.com');
+            [$member] = CipherTest::session($server, 'send-policies-member@example.com');
+            $org = $server->json('POST', '/api/organizations', OrganizationTest::org(), $owner)->jsonString('id');
+            OrganizationTest::addMember($server, $owner, $org, 'send-policies-member@example.com');
+            $policies = "/api/organizations/{$org}/policies";
+            $put = static fn (int $type, bool $enabled, mixed $data): Exchange => $server->json('PUT', "{$policies}/{$type}",
+                ['policy' => ['enabled' => $enabled, 'data' => $data]], $owner);
+            $steps = [];
+
+            $steps['derived'] = $server->send('GET', "{$policies}/21", $owner);
+            foreach ([
+                'a list' => [true], 'a string' => 'x', 'null flag' => ['disableSend' => null], 'string flag' => ['disableSend' => 'x"y'],
+                'number flag' => ['disableHideEmail' => 1], 'object flag' => ['disableSend' => ['a' => 1]], 'float access' => ['whoCanAccess' => 1.5],
+                'string access' => ['whoCanAccess' => '1'], 'large hours' => ['deletionHours' => 2_147_483_648], 'number domains' => ['allowedDomains' => 5],
+                'bool types' => ['allowedSendTypes' => true], 'null type' => ['allowedSendTypes' => [0, null]],
+                'both spellings' => ['DisableSend' => true, 'disableSend' => true], 'first of two errors' => ['whoCanAccess' => 'x', 'AllowedDomains' => 5],
+                'unknown access' => ['whoCanAccess' => 3], 'negative access' => ['whoCanAccess' => -1],
+                'domains without specific people' => ['whoCanAccess' => 1, 'allowedDomains' => 'example.com'], 'empty domains without specific people' => ['allowedDomains' => ''],
+                'no hours' => ['deletionHours' => 0], 'no types' => ['allowedSendTypes' => []], 'only items' => ['allowedSendTypes' => [2]], 'unknown type' => ['allowedSendTypes' => [0, 3]],
+                'one label' => ['whoCanAccess' => 2, 'allowedDomains' => 'example.com, localhost'], 'an address' => ['whoCanAccess' => 2, 'allowedDomains' => '10.0.0.1'],
+                'an escape' => ['whoCanAccess' => 2, 'allowedDomains' => 'ex%61mple.com'], 'an email' => ['whoCanAccess' => 2, 'allowedDomains' => '@example.com'],
+                'a wildcard' => ['whoCanAccess' => 2, 'allowedDomains' => '*.example.com'], 'an inner space' => ['whoCanAccess' => 2, 'allowedDomains' => "exa\tmple.com"],
+                'two dots' => ['whoCanAccess' => 2, 'allowedDomains' => 'example.com..'], 'without mail' => ['whoCanAccess' => 2],
+            ] as $label => $data) {
+                $steps["save {$label}"] = $put(21, true, $data);
+            }
+            $steps['options with a string'] = $put(7, true, ['disableHideEmail' => 'x']);
+            $steps['options with null'] = $put(7, true, ['disableHideEmail' => null]);
+            $steps['options in a list'] = $put(7, true, [true]);
+            $steps['disable send with a list'] = $put(6, true, [1]);
+            $steps['nothing saved'] = $server->send('GET', $policies, $owner);
+            $steps['save domains turned off'] = $put(21, false, ['whoCanAccess' => 2, 'allowedDomains' => 'Example.com., ,']);
+
+            // Mirroring.
+            $steps['controls'] = $put(21, true, ['DisableHideEmail' => true, 'whoCanAccess' => 1, 'deletionHours' => 720, 'allowedSendTypes' => [0, 2], 'other' => 1]);
+            $steps['after controls'] = $server->send('GET', $policies, $owner);
+            $steps['sync of the member'] = OrganizationTest::sortedSync($server->send('GET', '/api/sync?excludeDomains=true', $member));
+            $steps['options off'] = $put(7, false, ['disableHideEmail' => true]);
+            $steps['after options off'] = $server->send('GET', $policies, $owner);
+            $steps['disable send'] = $put(6, true, null);
+            $steps['after disable send'] = $server->send('GET', $policies, $owner);
+
+            // What they enforce.
+            $steps['send while disabled'] = SendTest::create($server, $member, ['password' => 'pw']);
+            $steps['send of the owner'] = $server->json('POST', '/api/sends', SendTest::text(), $owner);
+            $put(6, false, null);
+            $steps['send without password'] = SendTest::create($server, $member);
+            $steps['send with password'] = $sent = SendTest::create($server, $member, ['password' => 'pw', 'hideEmail' => true]);
+            $id = $sent->jsonString('id');
+            $steps['update with the stored password'] = $server->json('PUT', "/api/sends/{$id}", SendTest::text(['authType' => 1]), $member);
+            $steps['update without password'] = $server->json('PUT', "/api/sends/{$id}", SendTest::text(), $member);
+            $steps['remove the password'] = $server->send('PUT', "/api/sends/{$id}/remove-password", $member);
+            $steps['get after refused changes'] = $server->send('GET', "/api/sends/{$id}", $member);
+            $steps['a file'] = $server->json('POST', '/api/sends/file/v2', [...SendTest::text(['password' => 'pw']), 'type' => 1, 'text' => null,
+                'file' => ['fileName' => '2.f'], 'fileLength' => 5], $member);
+            $put(21, true, ['disableHideEmail' => true, 'deletionHours' => 49]);
+            $steps['hidden email'] = SendTest::create($server, $member, ['hideEmail' => true]);
+            $steps['too long for days'] = SendTest::create($server, $member);
+            $put(21, true, ['deletionHours' => 1]);
+            $steps['too long for an hour'] = SendTest::create($server, $member);
+            $put(21, true, ['deletionHours' => 23]);
+            $steps['too long for hours'] = SendTest::create($server, $member);
+            $steps['short enough'] = SendTest::create($server, $member, ['deletionDate' => gmdate('Y-m-d\TH:i:s\Z', time() + 3600)]);
+            $steps['delete'] = $server->send('DELETE', "/api/sends/{$id}", $member);
+            $steps['autotype'] = $put(23, true, null);
+
+            return $steps;
+        });
+    }
+
     #[Parity('route:GET /api/organizations/{org_id}/policies/token')]
     public function test_policies_by_invitation_token(): void
     {

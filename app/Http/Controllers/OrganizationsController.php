@@ -40,6 +40,7 @@ use App\Models\Organization;
 use App\Models\OrganizationApiKey;
 use App\Models\OrgCollection;
 use App\Models\OrgPolicy;
+use App\Models\SendControls;
 use App\Models\TwoFactor;
 use App\Models\User;
 use App\Notifications\Notify;
@@ -1342,7 +1343,11 @@ final readonly class OrganizationsController
     public function listPolicies(AdminHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
-        $policies = OrgPolicy::findByOrg($orgId)->map(static fn (OrgPolicy $policy): array => $policy->toApi())->all();
+        $policies = OrgPolicy::findByOrg($orgId);
+        if (! $policies->contains(static fn (OrgPolicy $policy): bool => $policy->atype === OrgPolicy::TYPE_SEND_CONTROLS)) {
+            $policies->push(SendControls::synthesize($orgId, $policies));
+        }
+        $policies = $policies->map(static fn (OrgPolicy $policy): array => $policy->toApi())->all();
 
         return Json::response(Json::sorted(['data' => array_values($policies), 'object' => 'list', 'continuationToken' => null]));
     }
@@ -1488,7 +1493,9 @@ final readonly class OrganizationsController
             throw ApiError::message('Invalid or unsupported policy type');
         }
 
-        $policy = OrgPolicy::findByOrgAndType($orgId, $type) ?? OrgPolicy::new($orgId, $type, false, 'null');
+        $policy = OrgPolicy::findByOrgAndType($orgId, $type) ?? ($type === OrgPolicy::TYPE_SEND_CONTROLS
+            ? SendControls::synthesize($orgId, OrgPolicy::findByOrg($orgId))
+            : OrgPolicy::new($orgId, $type, false, 'null'));
 
         return Json::response($policy->toApi());
     }
@@ -1560,12 +1567,15 @@ final readonly class OrganizationsController
             }
         }
 
+        $data = SendControls::policyData($type, $enabled, $data);
+
         $policy = $current ?? OrgPolicy::new($orgId, $type, false, '{}');
         $policy->enabled = $enabled;
         // serde_json::to_string of an Option<Value>: keys sorted, none as null.
         $policy->data = Json::encode(Json::sorted($data));
         $policy->save();
         self::logEvent(Event::POLICY_UPDATED, $policy->uuid, $orgId, $headers);
+        SendControls::sync($policy);
 
         return Json::response($policy->toApi());
     }

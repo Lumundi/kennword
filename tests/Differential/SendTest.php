@@ -209,6 +209,50 @@ class SendTest extends DifferentialTestCase
     }
 
     /**
+     * A Send controls policy that asks for specific people, which needs mail.
+     */
+    #[Parity('route:PUT /api/organizations/{org_id}/policies/{pol_type}')]
+    public function test_send_controls_for_specific_people(): void
+    {
+        $this->assertSameMailFlows(function (Server $server): array {
+            [$owner] = CipherTest::session($server, 'send-people-owner@example.com');
+            [$member] = CipherTest::session($server, 'send-people-member@example.com');
+            $org = $server->json('POST', '/api/organizations', OrganizationTest::org(), $owner)->jsonString('id');
+            $users = "/api/organizations/{$org}/users";
+            $server->json('POST', "{$users}/invite", ['emails' => ['send-people-member@example.com'], 'groups' => [], 'type' => 2], $owner);
+            $memberId = OrganizationTest::memberIds($server->send('GET', $users, $owner))['send-people-member@example.com'];
+            $put = static fn (array $data): Exchange => $server->json('PUT', "/api/organizations/{$org}/policies/21", ['policy' => ['enabled' => true, 'data' => $data]], $owner);
+            $steps = [];
+
+            $steps['policy'] = $put(['whoCanAccess' => 2, 'allowedDomains' => 'Example.com, müller.de.']);
+            $steps['while invited'] = self::create($server, $member);
+            $server->json('POST', "{$users}/{$memberId}/accept", ['token' => $server->mailedToken('send-people-member@example.com')], $member);
+            $steps['open'] = self::create($server, $member);
+            $steps['with password'] = self::create($server, $member, ['password' => 'pw']);
+            foreach ([
+                'nobody' => ' , ,', 'allowed' => 'Kim@EXAMPLE.com, jo@mail.example.com,', 'in punycode' => 'kim@xn--mller-kva.de', 'another domain' => 'kim@example.com, eve@example.org',
+                'a longer label' => 'eve@notexample.com', 'a longer name' => 'eve@example.com.example.org', 'no address' => 'kim', 'no domain' => 'kim@', 'an escape' => 'kim@ex%61mple.com',
+                'a trailing dot' => 'kim@example.com.', 'an ip address' => 'kim@[127.0.0.1]', 'a quoted comma' => '"a,b"@example.com',
+            ] as $label => $emails) {
+                $steps["to {$label}"] = self::create($server, $member, ['emails' => $emails]);
+            }
+            $steps['any domain'] = $put(['whoCanAccess' => 2, 'allowedDomains' => ' ,']);
+            $steps['to any domain'] = self::create($server, $member, ['emails' => 'eve@example.org']);
+
+            return $steps;
+        });
+    }
+
+    /**
+     * @param  array<string, string>  $auth
+     * @param  array<string, mixed>  $changes
+     */
+    public static function create(Server $server, array $auth, array $changes = []): Exchange
+    {
+        return $server->json('POST', '/api/sends', self::text($changes), $auth);
+    }
+
+    /**
      * @param  array<string, mixed>  $changes
      * @return array<string, mixed>
      */
