@@ -47,6 +47,9 @@ class ConfigValidatorTest extends TestCase
         yield 'fill assist without a host' => [['FILL_ASSIST_RULES_URL' => 'https://'], '`FILL_ASSIST_RULES_URL` must be a valid HTTPS URL without credentials, query parameters, fragments, or surrounding whitespace.'];
         yield 'connect src over http' => [['ALLOWED_CONNECT_SRC' => 'https://a.example http://b.example'], 'ALLOWED_CONNECT_SRC variable contains one or more invalid URLs'];
         yield 'whitelist empty token' => [['SIGNUPS_DOMAINS_WHITELIST' => 'example.com,,example.org'], '`SIGNUPS_DOMAINS_WHITELIST` contains empty tokens'];
+        yield 'passkey origin with a path' => [['PASSKEY_LOGIN_EXTRA_ORIGINS' => 'chrome-extension://abc, https://vault.example/login'], '`PASSKEY_LOGIN_EXTRA_ORIGINS` contains an invalid origin: https://vault.example/login'];
+        yield 'passkey origin with a query' => [['PASSKEY_LOGIN_EXTRA_ORIGINS' => 'https://vault.example?x'], '`PASSKEY_LOGIN_EXTRA_ORIGINS` contains an invalid origin'];
+        yield 'passkey origin that is no URL' => [['PASSKEY_LOGIN_EXTRA_ORIGINS' => 'vault.example'], '`PASSKEY_LOGIN_EXTRA_ORIGINS` contains an invalid origin: vault.example'];
         yield 'org creation users' => [['ORG_CREATION_USERS' => 'admin@example.com,admin'], '`ORG_CREATION_USERS` contains invalid email addresses'];
         yield 'push without installation' => [['PUSH_ENABLED' => 'true'], 'Misconfigured Push Notification service'];
         yield 'push relay over http' => [['PUSH_ENABLED' => 'true', 'PUSH_INSTALLATION_ID' => 'id', 'PUSH_INSTALLATION_KEY' => 'key', 'PUSH_RELAY_URI' => 'http://push.example'], "`PUSH_RELAY_URI` must start with 'https://'."];
@@ -103,6 +106,7 @@ class ConfigValidatorTest extends TestCase
         yield 'smtp' => [['SMTP_HOST' => 'smtp.example.com', 'SMTP_FROM' => 'vault@example.com', 'SMTP_USERNAME' => 'u', 'SMTP_PASSWORD' => 'p']];
         yield 'sso' => [['SSO_ENABLED' => 'true', 'SSO_CLIENT_ID' => 'id', 'SSO_CLIENT_SECRET' => 'secret', 'SSO_AUTHORITY' => 'https://id.example/realms/vault', 'SSO_MASTER_PASSWORD_POLICY' => '{"minLength":12}']];
         yield 'custom icon service' => [['ICON_SERVICE' => 'https://icons.example/{}.png', 'ICON_REDIRECT_CODE' => '308']];
+        yield 'passkey origins' => [['PASSKEY_LOGIN_EXTRA_ORIGINS' => 'chrome-extension://abcdef, https://vault.example:8443/,, android:apk-key-hash:aGFzaA']];
         yield 'schedules' => [['SEND_PURGE_SCHEDULE' => '', 'TRASH_PURGE_SCHEDULE' => '0 */15 8-18 * * Mon-Fri', 'EVENT_CLEANUP_SCHEDULE' => '@daily']];
         yield 'argon2 admin token' => [['ADMIN_TOKEN' => '$argon2id$v=19$m=65540,t=3,p=4$MmeKRnGK5RW5mJS7h3TOL89GrpLPXJPAtTK8FTqj9HM$DqsstvoSAETl9YhnsXbf43WeaUwJC6JhViIvuPoig78']];
         yield 'disabled admin token' => [['DISABLE_ADMIN_TOKEN' => 'true', 'ADMIN_TOKEN' => '$argon2id$broken token']];
@@ -131,12 +135,24 @@ class ConfigValidatorTest extends TestCase
 
         $this->assertCount(3, $config->warnings);
         $this->assertStringStartsWith('Unrecognized experimental client feature flags: {"unknown-flag": true}.', $config->warnings[0]);
-        $this->assertStringEndsWith('Supported flags: ["pm-5594-safari-account-switching", "pm-32413-multi-client-password-management", '
-            .'"undetermined-cipher-scenario-logic", "enable-basic-auth-response", "fill-assist-targeting-rules", "ssh-agent-v2", "windows-desktop-autotype", '
-            .'"windows-desktop-autotype-ga", "biometrics-sdk-ipc", "windows-native-credential-sync", "pm-34171-card-scanner", '
-            ."\"pm-30529-webauthn-related-origins\", \"pm-32009-new-item-types\"]\n", $config->warnings[0]);
+        $this->assertStringContainsString("\nSupported flags: [\"pm-5594-safari-account-switching\", \"pm-32413-multi-client-password-management\", ", $config->warnings[0]);
+        $this->assertStringEndsWith(", \"pm-35928-premium-user-health-reports\"]\n", $config->warnings[0]);
         $this->assertStringContainsString('plain text `ADMIN_TOKEN`', $config->warnings[1]);
         $this->assertStringContainsString('Secure Note size limit is increased', $config->warnings[2]);
+    }
+
+    public function test_a_setting_of_test_builds_is_ignored_with_a_warning(): void
+    {
+        $config = $this->load(['CLIENT_KDF_ITER' => '1000', 'ICON_BLACKLIST_REGEX' => '^a$']);
+
+        $this->assertSame(600_000, $config->int('client_kdf_iter'));
+        $this->assertSame('^a$', $config->optionalString('http_request_block_regex'));
+        $this->assertCount(2, $config->warnings);
+        $this->assertStringContainsString('`ICON_BLACKLIST_REGEX`', $config->warnings[0]);
+        $this->assertSame('CLIENT_KDF_ITER is only read by test builds of Vaultwarden, ignoring it.', $config->warnings[1]);
+        // The admin panel does not show it either.
+        $client = array_values(array_filter($config->prepareJson(), static fn (array $group): bool => $group['group'] === 'client'));
+        $this->assertSame(['client_suppress_onboarding'], array_column($client[0]['elements'], 'name'));
     }
 
     /**

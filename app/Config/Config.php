@@ -71,6 +71,16 @@ final class Config
             $warnings[] = '`SMTP_SSL` or `SMTP_EXPLICIT_TLS` is set. Please use `SMTP_SECURITY` instead.';
         }
 
+        if (isset($merged->values['icon_blacklist_regex']) || isset($merged->values['icon_blacklist_non_global_ips'])) {
+            $warnings[] = '`ICON_BLACKLIST_REGEX` or `ICON_BLACKLIST_NON_GLOBAL_IPS` is set. Please use '
+                .'`HTTP_REQUEST_BLOCK_REGEX` and `HTTP_REQUEST_BLOCK_NON_GLOBAL_IPS` instead.';
+        }
+        foreach (Settings::all() as $name => $setting) {
+            if ($setting->action === 'test_def' && isset($merged->values[$name])) {
+                $warnings[] = "{$setting->env()} is only read by test builds of Vaultwarden, ignoring it.";
+            }
+        }
+
         $config = new self($merged->build(), $basePath, $fromEnv, $fromFile, $overrides, $status, $configFile, $warnings);
         if ($validate) {
             $config->warnings = [...$warnings, ...ConfigValidator::validate($config)];
@@ -147,7 +157,7 @@ final class Config
         }
 
         $domain = strtolower(substr($email, $at + 1));
-        $whitelist = $this->string('signups_domains_whitelist');
+        $whitelist = trim($this->string('signups_domains_whitelist'));
 
         return $whitelist === '' || in_array($domain, array_map(trim(...), explode(',', $whitelist)), true);
     }
@@ -209,6 +219,14 @@ final class Config
         return Url::domain($this->string('domain')) !== null;
     }
 
+    /**
+     * webauthn_login::passkey_login_available
+     */
+    public function isPasskeyLoginAvailable(): bool
+    {
+        return $this->isWebauthn2faSupported() && ! ($this->bool('sso_enabled') && $this->bool('sso_only'));
+    }
+
     public function isAdminTokenSet(): bool
     {
         return trim($this->optionalString('admin_token') ?? '') !== '';
@@ -226,6 +244,9 @@ final class Config
         $defaults = $this->env->build();
         $elements = [];
         foreach (Settings::all() as $name => $setting) {
+            if ($setting->action === 'test_def') {
+                continue;
+            }
             [$docName, $description] = SettingDocs::SETTINGS[$name];
             // ElementData
             $elements[$setting->group][] = [

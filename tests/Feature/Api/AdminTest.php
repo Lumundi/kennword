@@ -399,7 +399,7 @@ class AdminTest extends TestCase
         }
         $data = json_decode($match[1], true);
         $this->assertIsArray($data);
-        $this->assertSame('Kennword '.Release::installed().' (Vaultwarden 1.37.5)', $data['current_release']);
+        $this->assertSame('Kennword '.Release::installed().' (Vaultwarden 1.38.0)', $data['current_release']);
         $this->assertSame(['-', '-', '-'], [$data['latest_release'], $data['latest_commit'], $data['latest_web_release']]);
         $this->assertFalse($data['has_http_access']);
         $this->assertSame('Unable to fetch NTP time.', $data['ntp_time']);

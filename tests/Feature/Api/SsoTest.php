@@ -59,9 +59,8 @@ class SsoTest extends TestCase
     }
 
     /**
-     * MySQL and MariaDB compare with the column's collation, which ignores
-     * case and accents: the lookups compare exactly once the database has
-     * answered, and what the collation still takes for equal is reported.
+     * Case and accents count on every database: on MySQL and MariaDB since
+     * the migration of 2026-11-30, which gave the columns a binary collation.
      */
     #[DataProvider('drivers')]
     public function test_the_lookups_compare_exactly(string $driver): void
@@ -81,19 +80,16 @@ class SsoTest extends TestCase
             $this->assertNull(SsoUser::findByMail($email), $email);
         }
 
-        $collation = $driver === 'mysql';
-        $this->assertSame($collation, SsoUser::similarExists('https://idp/subjose', null));
-        $this->assertSame($collation, SsoUser::similarExists('https://idp/other', 'josé@example.com'));
+        $this->assertFalse(SsoUser::similarExists('https://idp/subjose', null));
+        $this->assertFalse(SsoUser::similarExists('https://idp/other', 'josé@example.com'));
         $this->assertTrue(SsoUser::similarExists('https://idp/SubJose', null));
         $this->assertFalse(SsoUser::similarExists('https://idp/other', 'other@example.com'));
 
-        // An address stored with capitals, as a change of address writes it (post_email keeps the new
-        // address as sent): the collation finds it, and so does the lookup, as before; an exact
-        // comparison in the database does not.
+        // Lookups lowercase the address, so one stored with capitals is not found.
         $mixed = User::new('mixed@example.com');
         $mixed->email = 'Mixed@Example.com';
         $mixed->save();
-        $this->assertSame($collation ? $mixed->uuid : null, SsoUser::findByMail('MIXED@example.com')[0]->uuid ?? null);
+        $this->assertNull(SsoUser::findByMail('MIXED@example.com'));
         $this->assertNull(SsoUser::findByMail('mixéd@example.com'));
     }
 

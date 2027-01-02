@@ -179,9 +179,9 @@ class AccountManagementTest extends TestCase
     }
 
     /**
-     * The hint goes to the account's address as stored. MySQL's and MariaDB's
-     * collations find the account for an address that differs in case or
-     * accents, here one on another domain.
+     * The hint goes to the account's address as stored, and an address that
+     * differs in accents, here on another domain, finds no account. MySQL and
+     * MariaDB compare exactly too since the migration of 2026-11-30.
      */
     #[DataProvider('drivers')]
     public function test_the_hint_goes_to_the_stored_address(string $driver): void
@@ -199,7 +199,7 @@ class AccountManagementTest extends TestCase
 
         $mails->sent = [];
         $this->postJson('/api/accounts/password-hint', ['email' => 'judy@exämple.com'])->assertStatus(200);
-        $this->assertSame($driver === 'mysql' ? ['judy@example.com'] : [], array_column($mails->sent, 'to'));
+        $this->assertSame([], $mails->sent);
     }
 
     public function test_known_device(): void

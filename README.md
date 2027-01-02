@@ -24,8 +24,8 @@ Works with the official Bitwarden apps.</p>
 A PHP port of [Vaultwarden](https://github.com/dani-garcia/vaultwarden), the Bitwarden-compatible server
 written in Rust. Kennword is a modified version of Vaultwarden: its Rust source, translated into PHP
 on Laravel since October 2026, following Vaultwarden commit
-[`6ed6921`](https://github.com/dani-garcia/vaultwarden/commit/6ed6921cc2b0e03b4d74189574d2a5e71c512e97)
-(release 1.37.5). [NOTICE.md](NOTICE.md) names everything it is based on.
+[`d9c15a5`](https://github.com/dani-garcia/vaultwarden/commit/d9c15a57f626348db121e48341e2a4c6b56b5547)
+(release 1.38.0). [NOTICE.md](NOTICE.md) names everything it is based on.
 
 It is meant to run on an ordinary PHP host, without Docker, and to be a drop-in replacement for
 Vaultwarden: the same HTTP API for the official Bitwarden clients, the same database and the same

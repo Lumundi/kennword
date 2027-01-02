@@ -38,7 +38,9 @@ class AccountRecoveryTest extends TestCase
 
     protected function vaultwardenEnvironment(): array
     {
-        return ['PASSWORD_ITERATIONS' => '100000', 'SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com'];
+        return ['PASSWORD_ITERATIONS' => '100000', 'SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com',
+            // Apart from the policy these tests are about, none has to be set.
+            'ENFORCE_SINGLE_ORG_WITH_RESET_PW_POLICY' => 'false'];
     }
 
     protected function setUp(): void

@@ -21,7 +21,7 @@ final class TemplateRenderer
     /**
      * Vaultwarden's own helpers, then those handlebars-rust registers by default that the templates use.
      */
-    private const array HELPERS = ['case', 'to_json', 'webver', 'vwver', 'eq', 'not', 'or'];
+    private const array HELPERS = ['case', 'to_json', 'webver', 'vwver', 'eq', 'not', 'and', 'or'];
 
     /**
      * Marks a blank line that handlebars-rust leaves unindented in an indented partial.
@@ -146,6 +146,7 @@ final class TemplateRenderer
             'vwver' => fn (string $requirement): bool => VersionRequirement::matches($requirement, $this->vaultwardenVersion),
             'eq' => static fn (mixed $a, mixed $b): bool => $a === $b,
             'not' => static fn (mixed $value): bool => ! self::isTruthy($value),
+            'and' => static fn (mixed $a, mixed $b): bool => self::isTruthy($a) && self::isTruthy($b),
             'or' => static fn (mixed $a, mixed $b): bool => self::isTruthy($a) || self::isTruthy($b),
         ];
     }

@@ -15,14 +15,14 @@ class CronScheduleTest extends TestCase
     {
         $schedules = 0;
         foreach (Settings::all() as $setting) {
-            if (str_ends_with($setting->name, '_schedule') || $setting->name === 'purge_incomplete_sso_auth') {
+            if (str_ends_with($setting->name, '_schedule') || in_array($setting->name, ['purge_incomplete_sso_auth', 'purge_sends_otp'], true)) {
                 $this->assertIsString($setting->default, $setting->env());
                 $this->assertTrue(CronSchedule::isValid($setting->default), $setting->env());
                 $schedules++;
             }
         }
 
-        $this->assertSame(9, $schedules);
+        $this->assertSame(10, $schedules);
     }
 
     /**

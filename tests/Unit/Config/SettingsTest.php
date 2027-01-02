@@ -45,7 +45,7 @@ class SettingsTest extends TestCase
     {
         $checked = 0;
         foreach (self::matrix() as $item) {
-            if (($item['default_kind'] ?? null) !== 'def') {
+            if (! in_array($item['default_kind'] ?? null, ['def', 'test_def'], true)) {
                 continue;
             }
 
@@ -55,7 +55,7 @@ class SettingsTest extends TestCase
             $checked++;
         }
 
-        $this->assertSame(110, $checked);
+        $this->assertSame(116, $checked);
     }
 
     public function test_computed_defaults_are_closures(): void

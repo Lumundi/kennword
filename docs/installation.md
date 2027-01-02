@@ -166,7 +166,7 @@ run the command on another computer and copy the `web-vault` folder over, or tak
 Docker:
 
 ```bash
-docker create --name web-vault --platform linux/amd64 docker.io/vaultwarden/web-vault@sha256:632375471c7c06a799335cd74dfeaef63f92f45f9cd322c337ae7ad70081e48a
+docker create --name web-vault --platform linux/amd64 docker.io/vaultwarden/web-vault@sha256:a13b0237bd87c1bc141f4e6e13d9edd9cd228dc055fb3ffc6fd2bfaad15ebbd7
 docker cp web-vault:/web-vault ./web-vault
 docker rm web-vault
 ```

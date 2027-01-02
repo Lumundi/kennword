@@ -9,10 +9,10 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | Area | Total | ✅ | 🟨 | ⬜ | ➖ | With tests |
 |---|--:|--:|--:|--:|--:|--:|
 | Routes | 321 | 279 | 15 | 26 | 1 | 294 |
-| Settings | 161 | 135 | 20 | 6 | 0 | 161 |
-| Scheduled jobs | 10 | 9 | 0 | 1 | 0 | 9 |
-| Database tables | 31 | 28 | 0 | 3 | 0 | 31 |
-| Templates | 76 | 62 | 12 | 2 | 0 | 76 |
+| Settings | 161 | 136 | 20 | 5 | 0 | 161 |
+| Scheduled jobs | 10 | 10 | 0 | 0 | 0 | 10 |
+| Database tables | 31 | 29 | 0 | 2 | 0 | 31 |
+| Templates | 76 | 62 | 14 | 0 | 0 | 76 |
 | Static assets | 21 | 21 | 0 | 0 | 0 | 21 |
 
 ## Routes
@@ -370,7 +370,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `AUTH_REQUEST_PURGE_SCHEDULE` | src/config.rs:617 | 2 | Chooses and times its job like schedule_jobs (App\Scheduler\JobScheduler, App\Support\CronSchedule ports the cron crate); tested in tests/Feature/Scheduler/JobSchedulerTest. |
 | ✅ | `DUO_CONTEXT_PURGE_SCHEDULE` | src/config.rs:620 | 2 | Chooses and times its job like schedule_jobs (App\Scheduler\JobScheduler, App\Support\CronSchedule ports the cron crate); tested in tests/Feature/Scheduler/JobSchedulerTest. |
 | ✅ | `PURGE_INCOMPLETE_SSO_AUTH` | src/config.rs:623 | 2 | Chooses and times its job like schedule_jobs (App\Scheduler\JobScheduler, App\Support\CronSchedule ports the cron crate); tested in tests/Feature/Scheduler/JobSchedulerTest. |
-| ⬜ | `PURGE_SENDS_OTP` | src/config.rs:626 | 1 |  |
+| ✅ | `PURGE_SENDS_OTP` | src/config.rs:626 | 2 | Schedule of the purge_sends_otp job (tests/Feature/Scheduler). |
 | ✅ | `DOMAIN` | src/config.rs:633 | 3 | Read like Vaultwarden and used: DOMAIN for mount path, origin, CORS, Host and token issuers; the IP settings for the client IP; the CSP sources in the security headers. |
 | 🟨 | `DOMAIN_SET` | src/config.rs:635 | 1 | Derived like Vaultwarden (App\Config, tests/Unit/Config/ConfigTest). Without DOMAIN, Send links take the host from the request (App\Auth\Headers::host); not tested. |
 | ✅ | `DOMAIN_ORIGIN` | src/config.rs:637 | 2 | Read, defaulted and validated like Vaultwarden (App\Config) and applied like it; tested in tests/Feature/Http/BasePathTest and tests/Unit/Config/ConfigTest. |
@@ -520,7 +520,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `auth_request_purge` | src/config.rs:617 | 1 | Jobs::purgeAuthRequests, AuthRequest::purgeExpiredAuthRequests. Run by `php artisan kennword:schedule` (or `--once` from cron) like job_scheduler_ng; `kennword:job` runs it now. Tested in tests/Feature/Scheduler. |
 | ✅ | `duo_context_purge` | src/config.rs:620 | 1 | Jobs::purgeDuoContexts, only with _ENABLE_DUO. Run by `php artisan kennword:schedule` (or `--once` from cron) like job_scheduler_ng; `kennword:job` runs it now. Tested in tests/Feature/Scheduler. |
 | ✅ | `purge_incomplete_sso_auth` | src/config.rs:623 | 1 | Jobs::purgeIncompleteSsoAuth, SsoAuth::deleteExpired; runs without SSO, like upstream. Run by `php artisan kennword:schedule` (or `--once` from cron) like job_scheduler_ng; `kennword:job` runs it now. Tested in tests/Feature/Scheduler. |
-| ⬜ | `purge_sends_otp` | src/config.rs:626 | 0 |  |
+| ✅ | `purge_sends_otp` | src/config.rs:626 | 1 | App\Scheduler\Jobs::purgeSendsOtp (tests/Feature/Scheduler). |
 
 ## Database tables
 
@@ -539,7 +539,7 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `org_policies` | src/db/schema.rs:118 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `organizations` | src/db/schema.rs:129 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `sends` | src/db/schema.rs:140 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
-| ⬜ | `sends_otp` | src/db/schema.rs:165 | 2 |  |
+| ✅ | `sends_otp` | src/db/schema.rs:165 | 3 | App\Models\SendOtp. |
 | ✅ | `twofactor` | src/db/schema.rs:176 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `twofactor_incomplete` | src/db/schema.rs:187 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
 | ✅ | `twofactor_duo_ctx` | src/db/schema.rs:198 | 2 | Schema equals the databases Vaultwarden creates (parity/schema, checked in CI on SQLite, MySQL 8.4 and PostgreSQL 17); Vaultwarden and our migrator accept each other's databases. |
@@ -622,8 +622,8 @@ Status: ✅ done (needs a test) · 🟨 partial · ⬜ todo · ➖ won't fix
 | ✅ | `email/send_org_invite.html` | src/static/templates/email/send_org_invite.html.hbs | 2 | Compared with Vaultwarden in tests/Differential/MailTest: subject, text and HTML of the mail. |
 | ✅ | `email/send_single_org_removed_from_org` | src/static/templates/email/send_single_org_removed_from_org.hbs | 2 | Compared with Vaultwarden in tests/Differential/MailTest: subject, text and HTML of the mail. |
 | ✅ | `email/send_single_org_removed_from_org.html` | src/static/templates/email/send_single_org_removed_from_org.html.hbs | 2 | Compared with Vaultwarden in tests/Differential/MailTest: subject, text and HTML of the mail. |
-| ⬜ | `email/sends_otp` | src/static/templates/email/sends_otp.hbs | 1 |  |
-| ⬜ | `email/sends_otp.html` | src/static/templates/email/sends_otp.html.hbs | 1 |  |
+| 🟨 | `email/sends_otp` | src/static/templates/email/sends_otp.hbs | 3 | App\Mail\Mail::sendSendsOtp; compared with Vaultwarden in tests/Differential/SendTest, which has not run against 1.38.0 yet. |
+| 🟨 | `email/sends_otp.html` | src/static/templates/email/sends_otp.html.hbs | 3 | App\Mail\Mail::sendSendsOtp; compared with Vaultwarden in tests/Differential/SendTest, which has not run against 1.38.0 yet. |
 | ✅ | `email/smtp_test` | src/static/templates/email/smtp_test.hbs | 2 | Sent by POST /admin/test/smtp; compared with Vaultwarden in tests/Differential/AdminTest. |
 | ✅ | `email/smtp_test.html` | src/static/templates/email/smtp_test.html.hbs | 2 | Sent by POST /admin/test/smtp; compared with Vaultwarden in tests/Differential/AdminTest. |
 | 🟨 | `email/sso_change_email` | src/static/templates/email/sso_change_email.hbs | 1 | App\Mail\Mail renders it (tests/Feature/Mail/MailTest) and the SSO login sends it when the provider reports another address than the account has; not compared with Vaultwarden. |

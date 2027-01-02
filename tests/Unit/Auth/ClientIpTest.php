@@ -141,6 +141,10 @@ class ClientIpTest extends TestCase
         yield 'link local v6' => ['fe80::1', false];
         yield 'mapped v6' => ['::ffff:8.8.8.8', false];
         yield 'turn anycast' => ['2001:1::2', true];
+        yield 'dns-sd anycast' => ['2001:1::3', true];
+        yield 'dummy prefix' => ['100:0:0:1::1', false];
+        yield '6a44 relay' => ['192.88.99.2', false];
+        yield 'next to the 6a44 relay' => ['192.88.99.3', true];
         yield 'ietf v6' => ['2001:2::1', false];
     }
 

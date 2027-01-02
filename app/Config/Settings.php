@@ -33,7 +33,7 @@ final class Settings
     }
 
     /**
-     * @return list<array{string, string, T, bool, 'def'|'auto'|'option'|'generated', string|int|bool|Closure|null}>
+     * @return list<array{string, string, T, bool, 'def'|'test_def'|'auto'|'option'|'generated', string|int|bool|Closure|null}>
      */
     private static function definitions(): array
     {
@@ -68,6 +68,7 @@ final class Settings
             ['jobs', 'auth_request_purge_schedule', T::String, false, 'def', '30 * * * * *'],
             ['jobs', 'duo_context_purge_schedule', T::String, false, 'def', '30 * * * * *'],
             ['jobs', 'purge_incomplete_sso_auth', T::String, false, 'def', '0 20 0 * * *'],
+            ['jobs', 'purge_sends_otp', T::String, false, 'def', '0 22 0 * * *'],
 
             ['settings', 'domain', T::String, true, 'def', 'http://localhost'],
             ['settings', 'domain_set', T::Bool, false, 'def', false],
@@ -102,6 +103,7 @@ final class Settings
             ['settings', 'events_days_retain', T::U16, false, 'option', null],
 
             ['client', 'client_suppress_onboarding', T::Bool, true, 'def', false],
+            ['client', 'client_kdf_iter', T::I32, false, 'test_def', 600_000],
 
             ['advanced', 'ip_header', T::String, true, 'def', 'X-Real-IP'],
             ['advanced', '_ip_header_enabled', T::Bool, false, 'generated', static fn (array $c): bool => strtolower(trim($string($c, 'ip_header'))) !== 'none'],
@@ -109,7 +111,7 @@ final class Settings
             ['advanced', 'icon_service', T::String, false, 'def', 'internal'],
             ['advanced', '_icon_service_url', T::String, false, 'generated', static fn (array $c): string => self::iconServiceUrl($string($c, 'icon_service'))],
             ['advanced', '_icon_service_csp', T::String, false, 'generated', static fn (array $c): string => self::iconServiceCsp($string($c, 'icon_service'), $string($c, '_icon_service_url'))],
-            ['advanced', 'icon_redirect_code', T::U16, true, 'def', 302],
+            ['advanced', 'icon_redirect_code', T::U16, true, 'def', 307],
             ['advanced', 'icon_cache_ttl', T::U32, true, 'def', 2_592_000],
             ['advanced', 'icon_cache_negttl', T::U32, true, 'def', 259_200],
             ['advanced', 'icon_download_timeout', T::U16, true, 'def', 10],
@@ -119,7 +121,9 @@ final class Settings
             ['advanced', 'http_request_block_non_global_ips', T::Bool, true, 'auto', static fn (array $c): bool => ($c['icon_blacklist_non_global_ips'] ?? false) === true],
             ['advanced', 'disable_2fa_remember', T::Bool, true, 'def', false],
             ['advanced', 'two_factor_remember_days', T::I64, true, 'def', 30],
+            ['advanced', 'webauthn_2fa_prefer_user_verification', T::Bool, true, 'def', false],
             ['advanced', 'authenticator_disable_time_drift', T::Bool, true, 'def', false],
+            ['advanced', 'passkey_login_extra_origins', T::String, true, 'def', ''],
             ['advanced', 'experimental_client_feature_flags', T::String, false, 'def', ''],
             ['advanced', 'require_device_email', T::Bool, true, 'def', false],
             ['advanced', 'reload_templates', T::Bool, true, 'def', false],
@@ -146,9 +150,10 @@ final class Settings
             ['advanced', 'admin_ratelimit_max_burst', T::U16, false, 'def', 3],
             ['advanced', 'admin_session_lifetime', T::U32, true, 'def', 20],
             ['advanced', 'org_groups_enabled', T::Bool, false, 'def', false],
+            ['advanced', 'experimental_custom_roles', T::Bool, false, 'def', false],
             ['advanced', 'increase_note_size_limit', T::Bool, true, 'def', false],
             ['advanced', '_max_note_size', T::Usize, false, 'generated', static fn (array $c): int => ($c['increase_note_size_limit'] ?? false) === true ? 100_000 : 10_000],
-            ['advanced', 'enforce_single_org_with_reset_pw_policy', T::Bool, false, 'def', false],
+            ['advanced', 'enforce_single_org_with_reset_pw_policy', T::Bool, false, 'def', true],
             ['advanced', 'dns_prefer_ipv6', T::Bool, true, 'def', false],
 
             ['sso', 'sso_enabled', T::Bool, true, 'def', false],
@@ -166,6 +171,7 @@ final class Settings
             ['sso', 'sso_callback_path', T::String, true, 'generated', static fn (array $c): string => rtrim($string($c, 'domain'), '/').'/identity/connect/oidc-signin'],
             ['sso', 'sso_master_password_policy', T::String, true, 'option', null],
             ['sso', 'sso_auth_only_not_session', T::Bool, true, 'def', false],
+            ['sso', 'sso_trusted_device_encryption', T::Bool, true, 'def', false],
             ['sso', 'sso_client_cache_expiration', T::U32, true, 'def', 0],
             ['sso', 'sso_debug_tokens', T::Bool, true, 'def', false],
 

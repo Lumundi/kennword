@@ -26,8 +26,8 @@ works listed below remain the work of their authors and keep their licenses.
 
 As section 5 a of the AGPL asks: Kennword modifies Vaultwarden by translating it into PHP. The port
 started on 27 October 2026 and follows Vaultwarden commit
-[`6ed6921cc2b0e03b4d74189574d2a5e71c512e97`](https://github.com/dani-garcia/vaultwarden/commit/6ed6921cc2b0e03b4d74189574d2a5e71c512e97)
-(release 1.37.5, committed on 1 November 2026), pinned in [`parity/reference.json`](parity/reference.json).
+[`d9c15a57f626348db121e48341e2a4c6b56b5547`](https://github.com/dani-garcia/vaultwarden/commit/d9c15a57f626348db121e48341e2a4c6b56b5547)
+(release 1.38.0, committed on 20 December 2026), pinned in [`parity/reference.json`](parity/reference.json).
 The git history records every change; [`PARITY.md`](PARITY.md) shows what has been ported so far.
 
 ## Vaultwarden
@@ -75,7 +75,7 @@ What Kennword takes from it:
   <https://github.com/bitwarden/ios>), by Bitwarden, Inc., GPL-3.0. These are the clients Kennword
   has to work with. None of their code is included.
 - **Web vault builds** (<https://github.com/dani-garcia/bw_web_builds>), GPL-3.0: the patched Bitwarden
-  web vault that Vaultwarden serves. `parity/reference.json` pins version 2026.10.1 and the Docker image
+  web vault that Vaultwarden serves. `parity/reference.json` pins version 2026.11.5 and the Docker image
   that Vaultwarden's Dockerfile takes it from. The repository does not include it: `php artisan
   kennword:web-vault` downloads that image and unpacks its `web-vault` folder, which Kennword
   then serves. The release archives include it; see [below](#web-vault).
@@ -88,18 +88,18 @@ endorsed by Bitwarden, Inc. or the Vaultwarden project. Kennword uses no Bitward
 The release archives (built by `php artisan release:build` and attached to the
 [releases](https://github.com/Lumundi/kennword/releases)) include, unchanged, the web vault that
 `parity/reference.json` pins, in `web-vault/`: Vaultwarden's build of the Bitwarden web client, version
-2026.10.1. It is licensed under the GPL-3.0, whose text is in [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt).
+2026.11.5. It is licensed under the GPL-3.0, whose text is in [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt).
 The libraries bundled into its scripts keep their notices in the `*.LICENSE.txt` files next to them. The
 web vault is a separate program that the browser runs; the archives only bring it along with Kennword.
 
 Its Corresponding Source, as section 6 of the GPL-3.0 calls it, is at these tags, which
 `web_vault_source` in `parity/reference.json` pins:
 
-- the source of the web client: <https://github.com/vaultwarden/vw_web_builds/tree/v2026.10.1+0>,
-  Vaultwarden's fork of [bitwarden/clients](https://github.com/bitwarden/clients) (tag `web-v2026.10.1`)
+- the source of the web client: <https://github.com/vaultwarden/vw_web_builds/tree/v2026.11.5+0>,
+  Vaultwarden's fork of [bitwarden/clients](https://github.com/bitwarden/clients) (tag `web-v2026.11.5`)
   with its changes for Vaultwarden
 - the scripts that build it with `npm run dist:oss:selfhost`, which leaves out the code under the
-  Bitwarden License: <https://github.com/dani-garcia/bw_web_builds/tree/v2026.10.1>
+  Bitwarden License: <https://github.com/dani-garcia/bw_web_builds/tree/v2026.11.5>
 
 So that the source stays available with the archives, whatever happens to those repositories, every
 release carries GitHub's archives of both tags next to its own: `web-vault-<version>-source-vw_web_builds.tar.gz`

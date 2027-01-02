@@ -132,6 +132,7 @@ final readonly class WebController
     public function vaultwardenCss(Request $request): EtagCached
     {
         $options = [
+            'custom_roles_enabled' => $this->config->bool('experimental_custom_roles'),
             'email_change_allowed' => $this->config->bool('email_change_allowed'),
             'emergency_access_allowed' => $this->config->bool('emergency_access_allowed'),
             'load_user_scss' => true,
@@ -140,6 +141,7 @@ final readonly class WebController
             'sends_allowed' => $this->config->bool('sends_allowed'),
             'remember_2fa_disabled' => $this->config->bool('disable_2fa_remember'),
             'password_hints_allowed' => $this->config->bool('password_hints_allowed'),
+            'passkey_login_available' => $this->config->isPasskeyLoginAvailable(),
             'signup_disabled' => $this->config->isSignupDisabled(),
             'sso_enabled' => $this->config->bool('sso_enabled'),
             'sso_only' => $this->config->bool('sso_enabled') && $this->config->bool('sso_only'),

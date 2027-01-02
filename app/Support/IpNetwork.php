@@ -109,6 +109,8 @@ final readonly class IpNetwork
             || ($o[0] === 169 && $o[1] === 254)
             // Reserved for future protocols, except .9 and .10.
             || ($o[0] === 192 && $o[1] === 0 && $o[2] === 0 && $o[3] !== 9 && $o[3] !== 10)
+            // 6a44-relay anycast address
+            || $o === [192, 88, 99, 2]
             || ($o[0] === 192 && $o[1] === 0 && $o[2] === 2) || ($o[0] === 198 && $o[1] === 51 && $o[2] === 100)
             || ($o[0] === 203 && $o[1] === 0 && $o[2] === 113)
             || ($o[0] === 198 && ($o[1] & 0xFE) === 18)
@@ -123,6 +125,8 @@ final readonly class IpNetwork
     {
         $ietf = $s[0] === 0x2001 && $s[1] < 0x200
             && ! ($s === [0x2001, 1, 0, 0, 0, 0, 0, 1] || $s === [0x2001, 1, 0, 0, 0, 0, 0, 2]
+                // DNS-SD Service Registration Protocol anycast
+                || $s === [0x2001, 1, 0, 0, 0, 0, 0, 3]
                 || $s[1] === 3 || ($s[1] === 4 && $s[2] === 0x112) || ($s[1] >= 0x20 && $s[1] <= 0x3F));
 
         return ! ($s === [0, 0, 0, 0, 0, 0, 0, 0]
@@ -130,6 +134,8 @@ final readonly class IpNetwork
             || array_slice($s, 0, 6) === [0, 0, 0, 0, 0, 0xFFFF]
             || array_slice($s, 0, 3) === [0x64, 0xFF9B, 1]
             || array_slice($s, 0, 4) === [0x100, 0, 0, 0]
+            // Dummy IPv6 prefix
+            || array_slice($s, 0, 4) === [0x100, 0, 0, 1]
             || $ietf
             || $s[0] === 0x2002
             || ($s[0] === 0x2001 && $s[1] === 0xDB8) || ($s[0] === 0x3FFF && $s[1] <= 0x0FFF)

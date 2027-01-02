@@ -171,6 +171,8 @@ final readonly class ConfigBuilder
             $config[$name] = match ($setting->action) {
                 'option' => $value,
                 'def' => $value ?? ($default instanceof Closure ? null : $default),
+                // Only Vaultwarden's test builds read these.
+                'test_def' => $default instanceof Closure ? null : $default,
                 'auto' => $value ?? ($default instanceof Closure ? $default($config) : null),
                 // generated: a given value is ignored.
                 default => $default instanceof Closure ? $default($config) : null,

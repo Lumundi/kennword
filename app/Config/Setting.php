@@ -10,10 +10,11 @@ use Closure;
 final readonly class Setting
 {
     /**
-     * @param  'def'|'auto'|'option'|'generated'  $action  What happens when no value is given:
-     *                                                     def uses $default, auto and generated compute it from the
-     *                                                     settings before it (generated even ignores a given value),
-     *                                                     option leaves it null
+     * @param  'def'|'test_def'|'auto'|'option'|'generated'  $action  What happens when no value is given:
+     *                                                                def uses $default, which test_def always does (only Vaultwarden's test builds
+     *                                                                read a value there), auto and generated compute it from the
+     *                                                                settings before it (generated even ignores a given value),
+     *                                                                option leaves it null
      * @param  string|int|bool|(Closure(array<string, string|int|bool|null>): (string|int|bool|null))|null  $default
      */
     public function __construct(

@@ -119,6 +119,9 @@ class WebVaultTest extends TestCase
         file_put_contents("{$this->webVault}/vw-version.json", '{"version":"v2026.8.0"}');
         $this->assertStringContainsString('.vw-password-hint', $this->restyle());
 
+        // Passkey logins need a domain they work on, and the password login that SSO_ONLY turns off.
+        $this->assertStringContainsString('.vw-passkey-login', $this->restyle(['DOMAIN' => 'http://192.0.2.1/vault']));
+
         // Broken user styles fall back to the built-in ones.
         mkdir("{$this->dataFolder}/templates/scss", recursive: true);
         file_put_contents("{$this->dataFolder}/templates/scss/user.vaultwarden.scss.hbs", '.broken { color: ');

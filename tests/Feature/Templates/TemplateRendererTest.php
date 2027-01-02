@@ -33,7 +33,7 @@ class TemplateRendererTest extends TestCase
     public function test_every_builtin_template_compiles(): void
     {
         $files = File::allFiles(resource_path('vaultwarden/templates'));
-        $this->assertCount(74, $files);
+        $this->assertCount(76, $files);
 
         foreach ($files as $file) {
             try {

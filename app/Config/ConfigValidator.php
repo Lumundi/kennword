@@ -32,6 +32,7 @@ final class ConfigValidator
         'auth_request_purge_schedule',
         'duo_context_purge_schedule',
         'purge_incomplete_sso_auth',
+        'purge_sends_otp',
     ];
 
     private const array RATE_LIMITS = [
@@ -127,6 +128,13 @@ final class ConfigValidator
         $whitelist = $config->string('signups_domains_whitelist');
         if ($whitelist !== '' && in_array('', array_map(trim(...), explode(',', $whitelist)), true)) {
             self::fail('`SIGNUPS_DOMAINS_WHITELIST` contains empty tokens');
+        }
+
+        foreach (explode(',', $config->string('passkey_login_extra_origins')) as $origin) {
+            $origin = trim($origin);
+            if ($origin !== '' && ! self::isOrigin($origin)) {
+                self::fail("`PASSKEY_LOGIN_EXTRA_ORIGINS` contains an invalid origin: {$origin}");
+            }
         }
 
         $orgCreationUsers = $config->string('org_creation_users');
@@ -352,6 +360,20 @@ final class ConfigValidator
         if ($config->bool('_enable_email_2fa') && $config->int('email_token_size') < 6) {
             self::fail('`EMAIL_TOKEN_SIZE` has a minimum size of 6');
         }
+    }
+
+    /**
+     * A scheme and host (and port), or an opaque origin of an app, without a path, query or fragment.
+     */
+    private static function isOrigin(string $origin): bool
+    {
+        $url = WhatWgUrl::parse(rtrim($origin, '/'));
+        if ($url === null || $url->getQuery() !== null || $url->getFragment() !== null) {
+            return false;
+        }
+
+        // cannot_be_a_base: no host and a path that does not start with a slash.
+        return in_array($url->getPath(), ['', '/'], true) || ($url->getAsciiHost() === null && ! str_starts_with($url->getPath(), '/'));
     }
 
     /**
