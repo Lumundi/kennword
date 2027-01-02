@@ -7,13 +7,19 @@ use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
 use App\Http\Controllers\AdminController;
 use App\Mail\Transport;
+use App\Models\Attachment;
+use App\Models\Cipher;
+use App\Models\Device;
 use App\Models\Event;
 use App\Models\Invitation;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\User;
+use App\Support\Random;
 use App\Support\Release;
+use DateTimeImmutable;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Attributes\Parity;
@@ -43,7 +49,7 @@ class AdminTest extends TestCase
     #[Parity('route:GET /admin')]
     public function test_without_a_token_the_panel_is_disabled(): void
     {
-        $this->get('/admin')->assertStatus(200)->assertHeader('Content-Type', 'text/plain; charset=utf-8')
+        $this->get('/admin')->assertStatus(404)->assertHeader('Content-Type', 'text/plain; charset=utf-8')
             ->assertContent("The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it");
         $this->form('/admin', ['token' => self::TOKEN])->assertStatus(404);
         $this->get('/admin/users', ['Accept' => 'application/json'])->assertStatus(404);
@@ -337,7 +343,57 @@ class AdminTest extends TestCase
     }
 
     /**
-     * Membership::change_type of Vaultwarden 1.38.0: a role changed in the
+     * The counts of all users come from one query each; a Manager is no Custom member here.
+     */
+    #[Parity('route:GET /admin/users/overview')]
+    #[DataProvider('drivers')]
+    public function test_the_users_overview_counts_for_all_users_at_once(string $driver): void
+    {
+        $this->useDatabase($driver);
+        $this->login();
+        $busy = $this->user('busy@example.com');
+        $this->user('idle@example.com');
+        $org = Organization::new('2.org', 'billing@example.com', null, null);
+        $org->save();
+        $member = Membership::new($busy->uuid, $org->uuid, null);
+        $member->atype = Membership::TYPE_MANAGER;
+        $member->status = Membership::STATUS_CONFIRMED;
+        $member->save();
+        foreach (['2026-03-01 10:00:00', '2026-04-01 10:00:00', '2026-02-01 10:00:00'] as $date) {
+            $device = Device::new(Random::uuid(), $busy->uuid, 'cli', 25);
+            $device->save();
+            Device::query()->where('uuid', $device->uuid)->update(['updated_at' => $date]);
+        }
+        foreach ([[1000, 1000], [], [560]] as $sizes) {
+            $cipher = Cipher::new(1, '2.name');
+            $cipher->user_uuid = $busy->uuid;
+            $cipher->save();
+            foreach ($sizes as $size) {
+                Attachment::new(Random::hex(10), $cipher->uuid, '2.file', $size, '2.key')->save();
+            }
+        }
+        $shared = Cipher::new(1, '2.shared');
+        $shared->organization_uuid = $org->uuid;
+        $shared->save();
+
+        $this->assertSame([$busy->uuid => 3], Cipher::countOwnedByAllUsers());
+        $this->assertSame([$busy->uuid => [3, 2560]], Attachment::countAndSizeByAllUsers());
+        $this->assertSame([$busy->uuid => '2026-04-01'], array_map(static fn (DateTimeImmutable $date): string => $date->format('Y-m-d'), Device::findLastActiveByAllUsers()));
+
+        $page = (string) $this->get('/admin/users/overview')->assertStatus(200)->getContent();
+        $row = static fn (string $email): string => explode('</tr>', (string) strstr($page, $email), 2)[0];
+        $this->assertStringContainsString('2.50 KB', $row('busy@example.com'));
+        $this->assertStringContainsString('2026-04-01', $row('busy@example.com'));
+        $this->assertStringContainsString('data-vw-org-type="3"', $row('busy@example.com'));
+        $this->assertStringContainsString('Never', $row('idle@example.com'));
+        $this->assertStringNotContainsString('userOrgTypeCustom', $page);
+
+        $this->changeVaultwardenEnvironment(['EXPERIMENTAL_CUSTOM_ROLES' => 'true']);
+        $this->get('/admin/users/overview')->assertSee('id="userOrgTypeCustom"', escape: false);
+    }
+
+    /**
+     * Membership::change_type: a role changed in the
      * admin panel takes the access to all collections with it.
      */
     #[Parity('route:POST /admin/users/org_type')]

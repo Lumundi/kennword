@@ -37,7 +37,7 @@ final readonly class YubikeyController
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         Yubico::credentials();
         $user = $headers->user;
-        $data->validate($user, false, $this->config);
+        $data->validate($user, $this->config);
 
         $twoFactor = TwoFactor::findByUserAndType($user->uuid, TwoFactor::TYPE_YUBIKEY);
         if ($twoFactor === null) {

@@ -217,6 +217,9 @@ class CipherTest extends TestCase
             ->assertStatus(400)->assertJsonPath('message', 'Not all ciphers are moved! 1 of the selected 2 were moved.');
         $this->assertNull($this->folderOf($first));
 
+        $this->postJson('/api/ciphers/move', ['folderId' => null, 'ids' => [$first, "nope\0"]], $this->auth)
+            ->assertStatus(400)->assertJsonPath('message', 'Invalid cipher ID provided');
+
         // No ids means no filter upstream: every cipher moves.
         $this->postJson('/api/ciphers/move', ['folderId' => $folder->uuid, 'ids' => []], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'Not all ciphers are moved! 2 of the selected 0 were moved.');

@@ -28,6 +28,8 @@ in. Vaultwarden, and so Kennword, has no Key Connector and no trusted devices.
 Unless `SSO_AUTH_ONLY_NOT_SESSION` is set, the session follows the provider's tokens: the clients'
 tokens expire with the provider's access token, a refresh goes through the provider's refresh token,
 and when the provider ends the session, the clients are logged out at their next refresh.
+While the provider cannot be reached or answers with an error of its own, a refresh fails with status 503
+and the clients stay logged in.
 
 ## Settings
 

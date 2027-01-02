@@ -117,7 +117,7 @@ final readonly class Sso
         $client = OidcClient::cached($this->config);
         [$tokens, $idClaims] = $client->exchangeCode($auth->code_response, $clientVerifier, $auth);
         $accessToken = OidcClient::stringField($tokens, 'access_token') ?? '';
-        $userInfo = $client->userInfo($accessToken);
+        $userInfo = $client->loginUserInfo($accessToken, OidcClient::stringField($idClaims, 'sub') ?? '');
 
         $email = self::claim($idClaims, 'email') ?? self::claim($userInfo, 'email') ?? throw ApiError::message('Neither id token nor userinfo contained an email');
         $emailVerified = self::boolClaim($idClaims, 'email_verified') ?? self::boolClaim($userInfo, 'email_verified');

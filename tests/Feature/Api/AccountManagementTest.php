@@ -78,11 +78,12 @@ class AccountManagementTest extends TestCase
         $id = $this->postJson('/api/auth-requests', ['accessCode' => 'code', 'deviceIdentifier' => self::NEW_DEVICE, 'email' => 'judy@example.com',
             'publicKey' => 'device-key'], $asking)->assertStatus(200)
             ->assertJsonPath('requestDeviceType', 'Firefox')->assertJsonPath('requestApproved', false)->assertJsonPath('origin', 'http://localhost')
+            ->assertJsonPath('requestDeviceIdentifier', self::NEW_DEVICE)->assertJsonPath('requestDeviceTypeValue', 10)->assertJsonPath('responseDate', null)
             ->json('id');
         $this->assertIsString($id);
 
         $this->get('/api/devices', $this->session)->assertJsonPath('data.1.devicePendingAuthRequest.id', $id);
-        $this->get('/api/auth-requests/pending', $this->session)->assertJsonCount(1, 'data')->assertJsonPath('data.0.requestApproved', null);
+        $this->get('/api/auth-requests/pending', $this->session)->assertJsonCount(1, 'data')->assertJsonPath('data.0.requestApproved', false);
         $this->putJson("/api/auth-requests/{$id}", ['deviceIdentifier' => self::DEVICE, 'key' => '4.key', 'requestApproved' => true], $this->session)
             ->assertStatus(200)->assertJsonPath('requestApproved', true)->assertJsonPath('key', '4.key');
         $this->get("/api/auth-requests/{$id}/response?code=code", $asking)->assertStatus(200)->assertJsonPath('key', '4.key');
@@ -92,6 +93,15 @@ class AccountManagementTest extends TestCase
         $this->assertNotNull(AuthRequest::findByUuid($id)?->authentication_date);
         $this->login(self::NEW_DEVICE, '10', ['password' => 'code', 'authrequest' => $id])->assertStatus(400)
             ->assertJsonPath('message', 'Username or access code is incorrect. Try again');
+
+        // A rejection is dated too, and the request gone.
+        $rejected = $this->postJson('/api/auth-requests', ['accessCode' => 'code', 'deviceIdentifier' => self::NEW_DEVICE, 'email' => 'judy@example.com',
+            'publicKey' => 'device-key'], $asking)->json('id');
+        $this->assertIsString($rejected);
+        $this->putJson("/api/auth-requests/{$rejected}", ['deviceIdentifier' => self::DEVICE, 'key' => '4.key', 'requestApproved' => false], $this->session)
+            ->assertStatus(200)->assertJsonPath('requestApproved', false)->assertJsonPath('key', null)
+            ->assertJsonPath('responseDate', static fn (mixed $date): bool => is_string($date));
+        $this->assertNull(AuthRequest::findByUuid($rejected));
 
         // Expired after five minutes.
         $late = $this->postJson('/api/auth-requests', ['accessCode' => 'late', 'deviceIdentifier' => self::NEW_DEVICE, 'email' => 'judy@example.com',

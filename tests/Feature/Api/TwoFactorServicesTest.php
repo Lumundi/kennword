@@ -162,6 +162,19 @@ class TwoFactorServicesTest extends TestCase
     }
 
     /**
+     * Without global keys and keys of the user's own, the method would lock the account.
+     */
+    public function test_duo_needs_keys(): void
+    {
+        $this->signUp('sqlite');
+        $this->changeVaultwardenEnvironment(['_ENABLE_DUO' => 'false']);
+        $setup = $this->postJson('/api/two-factor/get-duo', ['masterPasswordHash' => 'client-hash'], $this->session)->assertStatus(200);
+        $this->putJson('/api/two-factor/duo', ['host' => '', 'clientId' => '', 'clientSecret' => '', 'userVerificationToken' => $setup->json('userVerificationToken')],
+            $this->session)->assertStatus(400)->assertJsonPath('message', 'Duo is not configured on this server, enter the keys of your own Duo application');
+        $this->assertSame(0, TwoFactor::query()->count());
+    }
+
+    /**
      * Kennword: keys of the user's own name one of Duo's API hosts or the
      * host of DUO_HOST; other hosts are neither contacted nor stored, and a
      * method stored with one (by Vaultwarden, say) is not offered at login.

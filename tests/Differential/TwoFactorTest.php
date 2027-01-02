@@ -83,7 +83,9 @@ class TwoFactorTest extends DifferentialTestCase
             $steps['send email login'] = $server->json('POST', '/api/two-factor/send-email-login', ['email' => '2fa-totp@example.com', 'masterPasswordHash' => 'client-hash']);
             $steps['request otp'] = $server->send('POST', '/api/accounts/request-otp', $auth);
             $steps['get yubikey without credentials'] = $server->json('POST', '/api/two-factor/get-yubikey', $password, $auth);
-            $steps['get duo without global keys'] = $server->json('POST', '/api/two-factor/get-duo', $password, $auth);
+            $steps['get duo without global keys'] = $duo = $server->json('POST', '/api/two-factor/get-duo', $password, $auth);
+            $steps['activate duo without any keys'] = $server->json('PUT', '/api/two-factor/duo', ['host' => '', 'clientId' => '', 'clientSecret' => '',
+                'userVerificationToken' => $duo->jsonString('userVerificationToken')], $auth);
             $steps['verify otp'] = $server->json('POST', '/api/accounts/verify-otp', ['otp' => '123456'], $auth);
 
             return $steps;
@@ -120,6 +122,10 @@ class TwoFactorTest extends DifferentialTestCase
             $steps['activate again'] = $server->json('PUT', '/api/two-factor/email', [...$address, 'token' => $code], $auth);
             $steps['get email again'] = $server->json('POST', '/api/two-factor/get-email', $password, $auth);
             $steps['methods'] = $server->send('GET', '/api/two-factor', $auth);
+
+            // A code for another address leaves the active method alone.
+            $steps['send email while active'] = $server->json('POST', '/api/two-factor/send-email', [...$address, 'email' => '2fa-third@example.com'], $auth);
+            $steps['methods while another address is set up'] = $server->send('GET', '/api/two-factor', $auth);
 
             $steps['login without code'] = $server->form('/identity/connect/token', $login);
             $steps['send login code with a wrong password'] = $server->json('POST', '/api/two-factor/send-email-login', ['email' => '2fa-mail@example.com', 'masterPasswordHash' => 'wrong']);
@@ -191,8 +197,11 @@ class TwoFactorTest extends DifferentialTestCase
             $steps['request again'] = $again->withBody((string) preg_replace('/wait \d+ seconds/', 'wait <n> seconds', $again->body));
             $steps['verify with a wrong code'] = $server->json('POST', '/api/accounts/verify-otp', ['otp' => 'nope'], $auth);
             $steps['verify without otp'] = $server->json('POST', '/api/accounts/verify-otp', [], $auth);
-            // The code also stands in for the password, without being used up.
+            // The code also stands in for the password, and is used up there too.
             $steps['get authenticator with the code'] = $server->json('POST', '/api/two-factor/get-authenticator', ['otp' => $code], $auth);
+            $steps['get email with the used code'] = $server->json('POST', '/api/two-factor/get-email', ['otp' => $code], $auth);
+            $steps['request another'] = $server->send('POST', '/api/accounts/request-otp', $auth);
+            [$steps['another mail'], $code] = self::codeMail($server, '2fa-otp@example.com');
             $steps['get authenticator with a wrong code'] = $server->json('POST', '/api/two-factor/get-authenticator', ['otp' => 'nope'], $auth);
             $steps['verify'] = $server->json('POST', '/api/accounts/verify-otp', ['OTP' => $code], $auth);
             $steps['verify again'] = $server->json('POST', '/api/accounts/verify-otp', ['OTP' => $code], $auth);

@@ -274,8 +274,9 @@ final readonly class CiphersController
     public function putCipherShareSelected(Headers $headers, Request $request): Response
     {
         $body = Body::json($request);
-        $ciphers = array_map(CipherData::fromFields(...), $body->objectList('ciphers'));
-        $collectionIds = $body->stringList('collectionIds');
+        $ciphers = array_map(CipherData::fromFields(...), $body->objectList('ciphers', 'Ciphers'));
+        // The Android app writes these with an upper-case first letter.
+        $collectionIds = $body->stringList('collectionIds', 'CollectionIds');
 
         if ($ciphers === []) {
             throw ApiError::message('You must select at least one cipher.');
@@ -290,7 +291,7 @@ final readonly class CiphersController
         // Bitwarden's PutShareMany has no limit; its web vault selects at most 500 items.
         ItemLimits::checkBulk(count($ciphers), 'share');
         self::checkCollectionCount($collectionIds);
-        // Vaultwarden 5ad0c6d4, after the pin: only the user's own ciphers, all checked before anything is written.
+        // Only the user's own ciphers, all checked before anything is written.
         $owned = Cipher::findOwnedByUser($headers->user->uuid)->pluck('uuid')->all();
         foreach ($ciphers as $cipher) {
             if (! in_array($cipher->id, $owned, true)) {
@@ -642,6 +643,11 @@ final readonly class CiphersController
         $ids = $body->stringList('ids');
         $userUuid = $headers->user->uuid;
         ItemLimits::checkBulk(count($ids), 'move');
+        foreach ($ids as $id) {
+            if (! Uuid::isValid($id)) {
+                throw ApiError::message('Invalid cipher ID provided');
+            }
+        }
 
         if ($folderId !== null && Folder::findByUuidAndUser($folderId, $userUuid) === null) {
             throw ApiError::message('Invalid folder', logMessage: 'Folder does not exist or belongs to another user');
@@ -700,7 +706,7 @@ final readonly class CiphersController
                 throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
             }
             $data = PasswordOrOtpData::fromFields(Body::json($request));
-            $data->validate($owner->user, true, $this->config);
+            $data->validate($owner->user, $this->config);
 
             $member = Membership::findConfirmedByUserAndOrg($owner->user->uuid, $organizationId);
             if ($member === null || $member->atype !== Membership::TYPE_OWNER) {
@@ -718,7 +724,7 @@ final readonly class CiphersController
 
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $user = $headers->user;
-        $data->validate($user, true, $this->config);
+        $data->validate($user, $this->config);
 
         foreach (Cipher::findOwnedByUser($user->uuid) as $cipher) {
             $cipher->deleteCipher();
@@ -1022,15 +1028,14 @@ final readonly class CiphersController
         if ($cipher->organization_uuid !== null && $cipher->organization_uuid !== $data->organizationId) {
             throw ApiError::message('Organization mismatch. Please resync the client before updating the cipher');
         }
-        // Unlike Vaultwarden, a cipher that moves into an organization brings its attachments under the
-        // organization's limit: the clients upload them again while the cipher is still personal, so
-        // ORG_ATTACHMENT_LIMIT was never asked.
+        // A cipher that moves into an organization brings its attachments under the organization's limit: the
+        // clients upload them again while the cipher is still personal. Checked before anything is written.
         if ($cipher->organization_uuid === null && $data->organizationId !== null) {
             $size = Attachment::findByCipher($cipher->uuid)->sum('file_size');
             if ($size > 0) {
                 $left = $this->attachmentSpaceLeft('org_attachment_limit', Attachment::sizeByOrg($data->organizationId), 0);
                 if ($left !== null && $size > $left) {
-                    throw ApiError::message('Attachment storage limit reached! Delete some attachments to free up space');
+                    throw ApiError::message('Attachment storage limit exceeded with this file');
                 }
             }
         }

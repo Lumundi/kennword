@@ -9,6 +9,8 @@ use App\Models\Device;
 use App\Models\Organization;
 use App\Models\OrganizationApiKey;
 use App\Models\User;
+use Illuminate\Foundation\Http\Events\RequestHandled;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
@@ -227,11 +229,32 @@ class LoginTest extends TestCase
     {
         $this->withMail([])->failure = 'Mail server down';
 
-        // Without the setting, a failed mail does not stop the login.
+        // Without the setting, a failed mail does not stop the login: it is sent after the response.
         $this->login()->assertStatus(200);
         $this->changeVaultwardenEnvironment(['REQUIRE_DEVICE_EMAIL' => 'true']);
         $this->login(['device_identifier' => 'f1e2d3c4-b5a6-4978-8695-a4b3c2d1e0f9'])->assertStatus(400)
             ->assertJsonPath('message', 'Could not send login notification email. Please contact your administrator.');
+    }
+
+    /**
+     * A slow mail server holds no login: the mail about a new device waits for the response.
+     */
+    public function test_the_new_device_mail_is_sent_after_the_response(): void
+    {
+        $mails = $this->withMail([]);
+        $early = [];
+        Event::listen(RequestHandled::class, static function () use ($mails, &$early): void {
+            $early[] = count($mails->sent);
+        });
+
+        $this->login()->assertStatus(200);
+        $this->assertSame('New Device Logged In From Linux', $mails->last('judy@example.com')['subject']);
+        $this->login()->assertStatus(200);
+        $this->assertCount(1, $mails->sent);
+        $this->changeVaultwardenEnvironment(['REQUIRE_DEVICE_EMAIL' => 'true']);
+        $this->login(['device_identifier' => 'f1e2d3c4-b5a6-4978-8695-a4b3c2d1e0f9'])->assertStatus(200);
+        // How many mails had gone out when each login was answered.
+        $this->assertSame([0, 1, 2], $early);
     }
 
     /**

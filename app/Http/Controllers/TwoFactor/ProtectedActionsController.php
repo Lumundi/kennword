@@ -67,7 +67,7 @@ final readonly class ProtectedActionsController
 
         // Counts towards the account's backoff (Kennword).
         $this->backoff->attempt($headers->user->uuid,
-            fn (): bool => PasswordOrOtpData::validateProtectedActionOtp($otp, $headers->user->uuid, true, $this->config));
+            fn (): bool => PasswordOrOtpData::validateProtectedActionOtp($otp, $headers->user->uuid, $this->config));
 
         return new EmptyResponse;
     }

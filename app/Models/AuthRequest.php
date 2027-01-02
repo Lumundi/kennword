@@ -72,24 +72,24 @@ final class AuthRequest extends Model
     }
 
     /**
-     * The request as the clients see it, with the given response date.
+     * AuthRequest::to_json
      *
      * @return array<string, mixed>
      */
-    public function toApi(?DateTimeImmutable $responseDate = null): array
+    public function toApi(): array
     {
-        $responseDate ??= $this->response_date;
-
         return Json::sorted([
             'id' => $this->uuid,
             'publicKey' => $this->public_key,
+            'requestDeviceIdentifier' => $this->request_device_identifier,
+            'requestDeviceTypeValue' => $this->device_type,
             'requestDeviceType' => DeviceType::fromInt($this->device_type)->displayName(),
             'requestIpAddress' => $this->request_ip,
             'key' => $this->enc_key,
             'masterPasswordHash' => $this->master_password_hash,
             'creationDate' => Dates::format($this->creation_date),
-            'responseDate' => $responseDate === null ? null : Dates::format($responseDate),
-            'requestApproved' => $this->approved,
+            'responseDate' => $this->response_date === null ? null : Dates::format($this->response_date),
+            'requestApproved' => $this->approved ?? false,
             'origin' => app(Config::class)->string('domain_origin'),
             'object' => 'auth-request',
         ]);

@@ -15,9 +15,8 @@ use Tests\Concerns\UsesVaultwardenDatabase;
 use Tests\TestCase;
 
 /**
- * The share routes only take the user's own ciphers (Vaultwarden 5ad0c6d4, after the pin; Bitwarden's PutShare and
- * PutShareMany). Before, write access was enough, so a member could link an organization's cipher to any other
- * collection they may write to.
+ * The share routes only take the user's own ciphers (like Bitwarden's PutShare and PutShareMany): with write
+ * access alone, a member could link an organization's cipher to any other collection they may write to.
  */
 class CipherShareTest extends TestCase
 {
@@ -97,6 +96,11 @@ class CipherShareTest extends TestCase
         // The member's own cipher is shared as before.
         $this->putJson("/api/ciphers/{$mine}/share", ['cipher' => $this->note($this->memberUser, '2.mine', ['organizationId' => $org]),
             'collectionIds' => [$collection]], $this->member)->assertStatus(200)->assertJsonPath('organizationId', $org);
+
+        // The Android app writes the names of a bulk share with an upper-case first letter.
+        $another = $this->string($this->postJson('/api/ciphers', $this->note($this->memberUser, '2.another'), $this->member)->assertStatus(200)->json('id'));
+        $this->putJson('/api/ciphers/share', ['Ciphers' => [$this->note($this->memberUser, '2.another', ['organizationId' => $org, 'Id' => $another])],
+            'CollectionIds' => [$collection]], $this->member)->assertStatus(200)->assertJsonPath('data.0.id', $another);
     }
 
     public function test_bulk_collections_do_not_reveal_hidden_passwords(): void

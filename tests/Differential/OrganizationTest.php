@@ -37,8 +37,21 @@ class OrganizationTest extends DifferentialTestCase
             $steps['update'] = $server->json('PUT', "/api/organizations/{$org}", ['billingEmail' => 'NEW@example.com', 'name' => '2.renamed'], $owner);
             $steps['update with a bad email'] = $server->json('PUT', "/api/organizations/{$org}", ['billingEmail' => 'nope', 'name' => '2.x'], $owner);
             $steps['update with an escaped email'] = $server->json('PUT', "/api/organizations/{$org}", ['billingEmail' => "o'neil\x01", 'name' => '2.x'], $owner);
+            $keys = static fn (string $private, string $public): array => ['billingEmail' => 'new@example.com', 'name' => '2.renamed',
+                'keys' => ['encryptedPrivateKey' => $private, 'publicKey' => $public]];
+            $steps['update with a blank key'] = $server->json('PUT', "/api/organizations/{$org}", $keys('2.private', ' '), $owner);
+            $steps['update with half a key pair'] = $server->json('PUT', "/api/organizations/{$org}", ['billingEmail' => 'new@example.com', 'name' => '2.renamed',
+                'keys' => ['publicKey' => 'public']], $owner);
             $steps['keys'] = $server->json('POST', "/api/organizations/{$org}/keys", ['encryptedPrivateKey' => '2.private', 'publicKey' => 'public'], $owner);
             $steps['keys again'] = $server->json('POST', "/api/organizations/{$org}/keys", ['encryptedPrivateKey' => '2.x', 'publicKey' => 'x'], $owner);
+            $steps['update with other keys'] = $server->json('PUT', "/api/organizations/{$org}", $keys('2.other', 'other'), $owner);
+            $keyless = $server->json('POST', '/api/organizations', self::org(), $owner)->jsonString('id');
+            $steps['update with the first keys'] = $server->json('PUT', "/api/organizations/{$keyless}", $keys('2.late', 'late'), $owner);
+            $steps['late public key'] = $server->send('GET', "/api/organizations/{$keyless}/public-key", $owner);
+            $steps['access without flags'] = $server->json('POST', "/api/organizations/{$keyless}/collections", ['name' => '2.flags', 'externalId' => ' ', 'groups' => [],
+                'users' => [['id' => $server->send('GET', "/api/organizations/{$keyless}/users", $owner)->jsonString('data.0.id')]]], $owner);
+            $steps['access with a null flag'] = $server->json('POST', "/api/organizations/{$keyless}/collections", ['name' => '2.flags', 'groups' => [],
+                'users' => [['id' => 'x', 'manage' => null]]], $owner);
             $steps['public key'] = $server->send('GET', "/api/organizations/{$org}/public-key", $owner);
             $steps['old keys route'] = $server->send('GET', "/api/organizations/{$org}/keys", $owner);
             $steps['delete with a wrong password'] = $server->json('DELETE', "/api/organizations/{$org}", ['masterPasswordHash' => 'wrong'], $owner);

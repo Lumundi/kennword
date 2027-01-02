@@ -77,6 +77,14 @@ final class ApiError extends RuntimeException
     }
 
     /**
+     * Error::is_server_error
+     */
+    public function isServerError(): bool
+    {
+        return $this->status >= 500 && $this->status <= 599;
+    }
+
+    /**
      * Error::message(): what the user is told, which bulk responses show per
      * item. Error::empty() carries the name of its kind.
      */

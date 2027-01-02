@@ -126,7 +126,7 @@ final readonly class OrganizationsController
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $data = PasswordOrOtpData::fromFields(Body::json($request));
-        $data->validate($headers->user, true, $this->config);
+        $data->validate($headers->user, $this->config);
 
         $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Organization not found');
         $org->deleteOrganization();
@@ -174,10 +174,17 @@ final readonly class OrganizationsController
         $body = Body::json($request);
         $billingEmail = $body->string('billingEmail');
         $name = $body->string('name');
+        $keys = $body->optionalObject('keys');
+        [$publicKey, $privateKey] = $keys === null ? ['', ''] : [$keys->string('publicKey'), $keys->string('encryptedPrivateKey')];
 
         $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Organization not found');
         $org->name = $name;
         $org->billing_email = mb_strtolower($billingEmail);
+        // An old organization without a key pair gets one; an existing one is never replaced.
+        if (trim($publicKey) !== '' && trim($privateKey) !== '' && trim((string) $org->public_key) === '' && trim((string) $org->private_key) === '') {
+            $org->public_key = $publicKey;
+            $org->private_key = $privateKey;
+        }
         $org->save();
         self::logEvent(Event::ORGANIZATION_UPDATED, $orgId, $orgId, $headers);
 
@@ -1015,7 +1022,7 @@ final readonly class OrganizationsController
             TwoFactor::deleteAllByUser($user->uuid);
             Device::clearTwofactorRememberByUser($user->uuid);
             if (! $fallbackEmail || ! self::activatesEmail2fa($user->uuid)) {
-                OrgPolicy::enforceTwoFactorForUser($user, $headers->user->uuid, $headers->device->atype, $headers->ip);
+                OrgPolicy::enforceTwoFactorForUser($user, $headers->user->uuid, $headers->device->atype, $headers->ip, acceptedToo: true);
             }
         }
         $user->save();
@@ -1083,7 +1090,7 @@ final readonly class OrganizationsController
             throw ApiError::message("Reset password can't be withdrawn due to an enterprise policy");
         }
         if ($resetPasswordKey !== null) {
-            (new PasswordOrOtpData($masterPasswordHash, $otp))->validate($headers->user, true, $this->config);
+            (new PasswordOrOtpData($masterPasswordHash, $otp))->validate($headers->user, $this->config);
         }
 
         $membership->reset_password_key = $resetPasswordKey;
@@ -1664,7 +1671,7 @@ final readonly class OrganizationsController
         $orgId = Uuid::parameter($request, $orgId);
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $orgId = $this->orgId($request, $orgId, $headers);
-        $data->validate($headers->user, true, $this->config);
+        $data->validate($headers->user, $this->config);
 
         $apiKey = OrganizationApiKey::findByOrgUuid($orgId);
         try {
@@ -2137,9 +2144,9 @@ final readonly class OrganizationsController
     {
         return [
             'id' => $access->string('id'),
-            'readOnly' => $access->bool('readOnly'),
-            'hidePasswords' => $access->bool('hidePasswords'),
-            'manage' => $access->bool('manage'),
+            'readOnly' => $access->defaultBool('readOnly'),
+            'hidePasswords' => $access->defaultBool('hidePasswords'),
+            'manage' => $access->defaultBool('manage'),
         ];
     }
 

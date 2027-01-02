@@ -42,7 +42,7 @@ final readonly class DuoController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $user = $headers->user;
-        $data->validate($user, false, $this->config);
+        $data->validate($user, $this->config);
 
         [$status, $keys] = self::userDuoData($user->uuid);
         [$enabled, $duo] = match ($status) {
@@ -86,8 +86,11 @@ final readonly class DuoController
                 throw ApiError::message('Failed to validate Duo credentials', logMessage: $error->getMessage());
             }
             $shown = self::obscure($keys);
-        } else {
+        } elseif (self::global() !== null) {
             [$shown, $stored] = [self::message('<global_secret>'), ''];
+        } else {
+            // Without any keys the login could not use the method, and the account would be locked.
+            throw ApiError::message('Duo is not configured on this server, enter the keys of your own Duo application');
         }
 
         TwoFactor::new($user->uuid, TwoFactor::TYPE_DUO, $stored)->save();

@@ -200,8 +200,8 @@ class PolicyTest extends DifferentialTestCase
             [$owner] = CipherTest::session($server, 'token-policies-owner@example.com');
             $org = $server->json('POST', '/api/organizations', OrganizationTest::org(), $owner)->jsonString('id');
             $server->json('PUT', "/api/organizations/{$org}/policies/2", ['policy' => ['enabled' => true, 'data' => ['minLength' => 10]]], $owner);
-            // A pending invitation: Kennword shows the policies only to the token of one, Vaultwarden 1.37.5
-            // to any token of the organization, and only those that are on (docs/configuration.md).
+            // Only the policies that are on are shown, and only for a pending invitation.
+            $server->json('PUT', "/api/organizations/{$org}/policies/8", ['policy' => ['enabled' => false, 'data' => null]], $owner);
             $server->json('POST', "/api/organizations/{$org}/users/invite", ['emails' => ['token-policies-invited@example.com'], 'groups' => [], 'type' => 2], $owner);
             $invited = [];
             foreach ((array) $server->send('GET', "/api/organizations/{$org}/users", $owner)->json('data') as $member) {
@@ -214,6 +214,9 @@ class PolicyTest extends DifferentialTestCase
             $steps = [];
 
             $steps['list'] = $server->send('GET', "/api/organizations/{$org}/policies/token?token=".$invite($org));
+            $steps['of an unknown membership'] = $server->send('GET', "/api/organizations/{$org}/policies/token?token=".$this->signedToken('invite',
+                ['nbf' => time() - 10, 'exp' => time() + 3600, 'sub' => $invited['userId'] ?? '', 'email' => 'token-policies-invited@example.com', 'org_id' => $org,
+                    'member_id' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'invited_by_email' => null]));
             $steps['for another organization'] = $server->send('GET', "/api/organizations/{$org}/policies/token?token=".$invite('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'));
             $steps['from the admin panel'] = $server->send('GET', '/api/organizations/00000000-0000-0000-0000-000000000000/policies/token?token='.$invite('00000000-0000-0000-0000-000000000000'));
             $steps['expired'] = $server->send('GET', "/api/organizations/{$org}/policies/token?token=".$this->signedToken('invite', ['nbf' => time() - 7200, 'exp' => time() - 3600,

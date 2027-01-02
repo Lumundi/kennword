@@ -36,11 +36,9 @@ final readonly class PasswordOrOtpData
     /**
      * Both count towards the account's backoff (Kennword).
      *
-     * @param  bool  $deleteIfValid  Whether the code is used up; some callers need it twice
-     *
      * @throws ApiError
      */
-    public function validate(User $user, bool $deleteIfValid, Config $config): void
+    public function validate(User $user, Config $config): void
     {
         $backoff = app(AccountBackoff::class);
         [$passwordHash, $otp] = [$this->masterPasswordHash, $this->otp];
@@ -48,17 +46,17 @@ final readonly class PasswordOrOtpData
             $passwordHash !== null && $otp === null => $backoff->checkPassword($user, $passwordHash)
                 ?: throw ApiError::message('Invalid password'),
             $passwordHash === null && $otp !== null => $backoff->attempt($user->uuid,
-                static fn (): bool => self::validateProtectedActionOtp($otp, $user->uuid, $deleteIfValid, $config)),
+                static fn (): bool => self::validateProtectedActionOtp($otp, $user->uuid, $config)),
             default => throw ApiError::message('No validation provided'),
         };
     }
 
     /**
-     * two_factor::protected_actions::validate_protected_action_otp
+     * two_factor::protected_actions::validate_protected_action_otp: a code is used up by its first valid use.
      *
      * @throws ApiError
      */
-    public static function validateProtectedActionOtp(string $otp, string $userUuid, bool $deleteIfValid, Config $config): bool
+    public static function validateProtectedActionOtp(string $otp, string $userUuid, Config $config): bool
     {
         $action = TwoFactor::findByUserAndType($userUuid, TwoFactor::TYPE_PROTECTED_ACTIONS)
             ?? throw ApiError::message('Protected action token not found, try sending the code again or restart the process');
@@ -80,9 +78,7 @@ final readonly class PasswordOrOtpData
             throw ApiError::message('Token is invalid');
         }
 
-        if ($deleteIfValid) {
-            $action->deleteTwoFactor();
-        }
+        $action->deleteTwoFactor();
 
         return true;
     }

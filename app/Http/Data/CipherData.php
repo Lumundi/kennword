@@ -60,7 +60,7 @@ final class CipherData
         $fields->value('attachments');
 
         return new self(
-            id: $fields->optionalString('id'),
+            id: $fields->optionalString('id', 'Id'),
             folderId: $fields->optionalNonEmptyString('folderId'),
             organizationId: $fields->optionalString('organizationId', 'organizationID'),
             key: $fields->optionalString('key'),

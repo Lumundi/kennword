@@ -6,6 +6,7 @@ use App\Auth\AuthMethod;
 use App\Auth\Jwt;
 use App\Auth\LoginClaims;
 use App\Http\Controllers\TwoFactor\AuthenticatorController;
+use App\Http\Controllers\TwoFactor\EmailController;
 use App\Mail\Transport;
 use App\Models\AuthRequest;
 use App\Models\Device;
@@ -312,6 +313,53 @@ class TwoFactorTest extends TestCase
         $token = $this->string($this->login(['two_factor_provider' => '5', 'two_factor_token' => $token, 'two_factor_remember' => '1'])
             ->assertStatus(200)->json('TwoFactorToken'));
         $this->assertSame(7 * 86_400, $lifetime($token));
+    }
+
+    /**
+     * A code to set up an address does not take away the method that is on.
+     */
+    public function test_a_setup_code_leaves_the_active_email_method(): void
+    {
+        // One token from before the method is on, for both addresses.
+        $token = $this->string($this->postJson('/api/two-factor/get-email', ['masterPasswordHash' => 'client-hash'], $this->session)->json('userVerificationToken'));
+        $send = fn (string $email) => $this->postJson('/api/two-factor/send-email', ['email' => $email, 'userVerificationToken' => $token], $this->session)->assertStatus(200);
+        $confirm = fn (string $email) => $this->putJson('/api/two-factor/email',
+            ['email' => $email, 'token' => $this->mailedCode($email), 'userVerificationToken' => $token], $this->session)->assertStatus(200);
+        $send('first@example.com');
+        $confirm('first@example.com');
+
+        $send('second@example.com');
+        $this->login()->assertStatus(400)->assertJsonPath('TwoFactorProviders2', ['1' => ['Email' => 'fi***@example.com']]);
+
+        // The proven address takes its place.
+        $confirm('second@example.com');
+        $this->login()->assertStatus(400)->assertJsonPath('TwoFactorProviders2', ['1' => ['Email' => 'se****@example.com']]);
+        $this->assertSame(1, TwoFactor::query()->where('user_uuid', $this->user->uuid)->count());
+    }
+
+    /**
+     * The tests of obscure_email: characters count, not bytes.
+     */
+    public function test_addresses_are_obscured_by_character(): void
+    {
+        foreach (['bytes@example.ext' => 'by***@example.ext', 'byt@example.ext' => '***@example.ext', 'bɏtes@example.ext' => 'bɏ***@example.ext',
+            'bɏt@example.ext' => '***@example.ext', 'bɏt_at_example.ext' => '******************'] as $email => $obscured) {
+            $this->assertSame($obscured, EmailController::obscureEmail($email));
+        }
+    }
+
+    /**
+     * Setting up a method takes a code like any other protected action: once.
+     */
+    public function test_a_code_shows_the_settings_of_one_method(): void
+    {
+        $this->postJson('/api/accounts/request-otp', [], $this->session)->assertStatus(200);
+        $code = $this->mailedCode('judy@example.com');
+        $this->postJson('/api/two-factor/get-authenticator', ['otp' => $code], $this->session)->assertStatus(200);
+        foreach (['get-authenticator', 'get-email', 'get-recover'] as $route) {
+            $this->postJson("/api/two-factor/{$route}", ['otp' => $code], $this->session)->assertStatus(400)
+                ->assertJsonPath('message', 'Protected action token not found, try sending the code again or restart the process');
+        }
     }
 
     public function test_protected_actions(): void

@@ -50,6 +50,7 @@ use App\Models\User;
 use App\Models\WebauthnCredential;
 use App\Support\CheckedInt;
 use App\Support\Dates;
+use App\Support\Deferred;
 use App\Support\EscapeDebug;
 use App\Support\FormUrlencoded;
 use App\Support\Push;
@@ -437,13 +438,19 @@ final readonly class IdentityController
     }
 
     /**
-     * Invalid or missing refresh tokens answer {"error":"invalid_grant"}, which the clients look for.
+     * Invalid or missing refresh tokens answer {"error":"invalid_grant"}, on
+     * which the clients log out. An outage of the SSO provider keeps its 5xx
+     * status instead; what the provider said only goes to the log (refresh_failed).
      */
     private function refreshLogin(string $refreshToken, ?string $clientId, string $ip): Response
     {
         try {
             [$device, $tokens] = AuthTokens::refresh($refreshToken, $clientId, $ip, $this->jwt, $this->config);
         } catch (ApiError $error) {
+            if ($error->isServerError()) {
+                throw ApiError::message('Unable to refresh login credentials, try again later', $error->status, $error->getMessage());
+            }
+
             throw ApiError::json(['error' => 'invalid_grant'], "Unable to refresh login credentials: {$error->getMessage()}");
         }
 
@@ -975,7 +982,7 @@ final readonly class IdentityController
     {
         $methods = TwoFactor::findByUser($user->uuid);
         if ($methods->isEmpty()) {
-            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $device->atype, $ip);
+            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $device->atype, $ip, acceptedToo: false);
 
             return null;
         }
@@ -1081,7 +1088,7 @@ final readonly class IdentityController
         Device::clearTwofactorRememberByUser($user->uuid);
         $device->deleteTwofactorRemember();
 
-        OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $device->atype, $ip);
+        OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $device->atype, $ip, acceptedToo: true);
         Event::logUser(Event::USER_RECOVERED_2FA, $user->uuid, $device->atype, $ip);
 
         if ($this->config->mailEnabled()) {
@@ -1166,7 +1173,11 @@ final readonly class IdentityController
     }
 
     /**
-     * Mail about a login from a new device; failing it only stops the login with REQUIRE_DEVICE_EMAIL.
+     * send_new_device_email: with REQUIRE_DEVICE_EMAIL a login needs the
+     * mail about its new device to go out. Otherwise it is sent after the
+     * response, so that a slow mail server holds no login.
+     *
+     * @throws ApiError
      */
     private function notifyNewDevice(User $user, Device $device, string $ip): void
     {
@@ -1174,13 +1185,25 @@ final readonly class IdentityController
             return;
         }
 
-        try {
-            Mail::sendNewDeviceLoggedIn($user->email, $ip, Dates::now(), $device);
-        } catch (ApiError $error) {
-            logger()->error("Error sending new device email: {$error->getMessage()}");
-            if ($this->config->bool('require_device_email')) {
-                throw ApiError::message('Could not send login notification email. Please contact your administrator.', event: Event::USER_FAILED_LOG_IN);
+        [$address, $now] = [$user->email, Dates::now()];
+        $send = static function () use ($address, $ip, $now, $device): bool {
+            try {
+                Mail::sendNewDeviceLoggedIn($address, $ip, $now, $device);
+
+                return true;
+            } catch (ApiError $error) {
+                logger()->error("Error sending new device email: {$error->debugText()}");
+
+                return false;
             }
+        };
+
+        if (! $this->config->bool('require_device_email')) {
+            app(Deferred::class)->add(static function () use ($send): void {
+                $send();
+            });
+        } elseif (! $send()) {
+            throw ApiError::message('Could not send login notification email. Please contact your administrator.', event: Event::USER_FAILED_LOG_IN);
         }
     }
 

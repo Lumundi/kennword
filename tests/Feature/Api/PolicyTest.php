@@ -6,6 +6,10 @@ use App\Auth\AuthMethod;
 use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
 use App\Auth\LoginClaims;
+use App\Auth\MasterPasswordPolicy;
+use App\Config\Config;
+use App\Http\Controllers\TwoFactor\TwoFactorController;
+use App\Mail\Transport;
 use App\Models\Device;
 use App\Models\Membership;
 use App\Models\OrgPolicy;
@@ -13,6 +17,7 @@ use App\Models\User;
 use App\Support\Random;
 use Illuminate\Testing\TestResponse;
 use Tests\Concerns\UsesVaultwardenDatabase;
+use Tests\Fakes\MailTransportFake;
 use Tests\TestCase;
 
 /**
@@ -96,6 +101,78 @@ class PolicyTest extends TestCase
         // Owners are exempt from the 2FA policy.
         $this->putJson("/api/organizations/{$org}/policies/0", ['policy' => ['enabled' => true, 'data' => null]], $this->owner)->assertStatus(200);
         $this->get("/api/organizations/{$org}/users", $this->owner)->assertJsonPath('data.0.status', Membership::STATUS_CONFIRMED);
+    }
+
+    /**
+     * enforce_2fa_policy and enforce_2fa_policy_for_org: who loses access, and that no mail server keeps them in.
+     */
+    public function test_the_two_factor_policy_revokes_members_without_a_method(): void
+    {
+        $mails = new MailTransportFake;
+        $mails->failure = 'Mail server down';
+        $org = $this->createOrganization();
+        $memberId = $this->addMember($org);
+        $this->app->instance(Transport::class, $mails);
+        $this->changeVaultwardenEnvironment(['SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com']);
+        $status = static function (int $status) use ($memberId): void {
+            Membership::query()->where('uuid', $memberId)->update(['status' => $status]);
+        };
+        $current = static fn (): ?int => Membership::findByUuid($memberId)?->status;
+        $policy = fn (bool $enabled) => $this->putJson("/api/organizations/{$org}/policies/0", ['policy' => ['enabled' => $enabled, 'data' => null]], $this->owner)->assertStatus(200);
+
+        foreach ([Membership::STATUS_CONFIRMED, Membership::STATUS_ACCEPTED] as $joined) {
+            $status($joined);
+            $policy(true);
+            $this->assertSame($joined - 128, $current());
+            $policy(false);
+        }
+        $status(Membership::STATUS_INVITED);
+        $policy(true);
+        $this->assertSame(Membership::STATUS_INVITED, $current());
+
+        // At a login an accepted member may still set up a method, a confirmed one is out.
+        $login = fn () => $this->call('POST', '/identity/connect/token', server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'], content: http_build_query([
+            'grant_type' => 'password', 'username' => 'member@example.com', 'password' => 'hash', 'scope' => 'api offline_access', 'client_id' => 'cli',
+            'device_identifier' => Random::uuid(), 'device_name' => 'linux', 'device_type' => '25']))->assertStatus(200);
+        $status(Membership::STATUS_ACCEPTED);
+        $login();
+        $this->assertSame(Membership::STATUS_ACCEPTED, $current());
+        $status(Membership::STATUS_CONFIRMED);
+        $login();
+        $this->assertSame(Membership::STATUS_CONFIRMED - 128, $current());
+
+        // Removing the last method takes an accepted member out as well.
+        $status(Membership::STATUS_ACCEPTED);
+        TwoFactorController::check2faState($this->memberUser, 14, '127.0.0.1');
+        $this->assertSame(Membership::STATUS_ACCEPTED - 128, $current());
+
+        $mails->failure = null;
+        $status(Membership::STATUS_CONFIRMED);
+        TwoFactorController::check2faState($this->memberUser, 14, '127.0.0.1');
+        $this->assertSame('Your access to 2.org has been revoked.', $mails->last('member@example.com')['subject']);
+    }
+
+    /**
+     * api::master_password_policy: flags may be missing or null, and a policy without any option does not replace SSO's.
+     */
+    public function test_the_master_password_policy_of_a_login(): void
+    {
+        $this->changeVaultwardenEnvironment(['SSO_ENABLED' => 'true', 'SSO_AUTHORITY' => 'https://sso.example.com', 'SSO_CLIENT_ID' => 'id', 'SSO_CLIENT_SECRET' => 'secret',
+            'SSO_MASTER_PASSWORD_POLICY' => '{"minLength":20}']);
+        $policy = OrgPolicy::new($org = $this->createOrganization(), OrgPolicy::TYPE_MASTER_PASSWORD, true, 'null');
+        $this->addMember($org);
+        $merged = function (string $data) use ($policy): array {
+            $policy->data = $data;
+            $policy->save();
+
+            return MasterPasswordPolicy::forUser($this->memberUser, $this->app->make(Config::class));
+        };
+
+        $flags = ['enforceOnLogin' => false, 'requireLower' => true, 'requireNumbers' => false, 'requireSpecial' => false, 'requireUpper' => false];
+        $this->assertEquals([...$flags, 'minLength' => 12, 'minComplexity' => null, 'Object' => 'masterPasswordPolicy'], $merged('{"minLength":12,"requireLower":true,"requireUpper":null}'));
+        foreach (['{}', '{"minLength":null,"requireLower":false}', 'null', '{"requireLower":"yes"}'] as $data) {
+            $this->assertSame(['Object' => 'masterPasswordPolicy', 'minLength' => 20], $merged($data));
+        }
     }
 
     public function test_the_fill_assist_policy(): void
@@ -228,12 +305,12 @@ class PolicyTest extends TestCase
             'member_id' => $memberId ?? $invited->uuid, 'invited_by_email' => null]);
         $policies = fn (string $token): TestResponse => $this->get("/api/organizations/{$org}/policies/token?token={$token}");
 
-        // Only the policies that are on (Vaultwarden 1.37.5 shows all of them).
+        // Only the policies that are on.
         $policies($token($org))->assertStatus(200)->assertJsonCount(1, 'data')->assertJsonPath('data.0.data.minLength', 10);
         $this->get("/api/organizations/{$org}/policies/token?token=".$token(Random::uuid()))
             ->assertStatus(400)->assertJsonPath('message', "Token doesn't match request organization");
 
-        // Only for a pending invitation of the token's user, which Vaultwarden 1.37.5 does not check.
+        // Only for a pending invitation of the token's user.
         $policies($token($org, memberId: Random::uuid()))->assertStatus(400)->assertJsonPath('message', 'Organization not found');
         $policies($token($org, userId: Random::uuid()))->assertStatus(400)->assertJsonPath('message', 'Organization not found');
         $invited->status = Membership::STATUS_ACCEPTED;

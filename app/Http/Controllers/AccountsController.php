@@ -752,7 +752,7 @@ final readonly class AccountsController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $user = $headers->user;
-        $data->validate($user, true, $this->config);
+        $data->validate($user, $this->config);
 
         $user->resetSecurityStamp();
         try {
@@ -966,7 +966,7 @@ final readonly class AccountsController
     public function deleteAccount(Headers $headers, Request $request): EmptyResponse
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
-        $data->validate($headers->user, true, $this->config);
+        $data->validate($headers->user, $this->config);
         $this->deleteAndLogOut($headers->user);
 
         return new EmptyResponse;
@@ -1244,7 +1244,7 @@ final readonly class AccountsController
         Event::logUser(Event::USER_REQUESTED_DEVICE_APPROVAL, $user->uuid, $deviceType, $ip);
 
         // A new request reads as not approved, rather than undecided.
-        return Json::response([...$authRequest->toApi(), 'requestApproved' => false]);
+        return Json::response($authRequest->toApi());
     }
 
     /**
@@ -1279,13 +1279,13 @@ final readonly class AccountsController
             throw ApiError::message('An authentication request with the same device already exists');
         }
 
-        $responseDate = Dates::now();
+        // Set now, so that the answer to a rejection has it too.
+        $authRequest->response_date = Dates::now();
         if ($approved) {
             $authRequest->approved = true;
             $authRequest->enc_key = $key;
             $authRequest->master_password_hash = $passwordHash;
             $authRequest->response_device_id = $deviceIdentifier;
-            $authRequest->response_date = $responseDate;
             $authRequest->save();
 
             $this->nt->sendAnonymousAuthResponse($authRequest->user_uuid, $authRequest->uuid);
@@ -1298,7 +1298,7 @@ final readonly class AccountsController
             Event::logUser(Event::ORGANIZATION_USER_REJECTED_AUTH_REQUEST, $headers->user->uuid, $headers->device->atype, $headers->ip);
         }
 
-        return Json::response($authRequest->toApi($responseDate));
+        return Json::response($authRequest->toApi());
     }
 
     /**
@@ -1342,7 +1342,7 @@ final readonly class AccountsController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $user = $headers->user;
-        $data->validate($user, true, $this->config);
+        $data->validate($user, $this->config);
 
         if ($rotate || $user->api_key === null) {
             $user->api_key = Random::alphanumeric(30);

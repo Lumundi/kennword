@@ -34,8 +34,8 @@ final class OrgCollection extends Model
             'uuid' => Random::uuid(),
             'org_uuid' => $orgUuid,
             'name' => $name,
-            // No empty strings in the database.
-            'external_id' => $externalId === '' ? null : $externalId,
+            // No blank strings in the database.
+            'external_id' => $externalId === null || trim($externalId) === '' ? null : $externalId,
         ]);
     }
 

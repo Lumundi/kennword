@@ -83,9 +83,8 @@ class SsoTest extends DifferentialTestCase
             $steps['back with an unknown state'] = $server->send('GET', '/identity/connect/oidc-signin?code=abc&state='.base64_encode('nobody'));
             $steps['back without anything'] = $server->send('GET', '/identity/connect/oidc-signin?state='.base64_encode('nobody'));
 
-            // A login with a wrong verifier is left out: Kennword refuses it itself (`PKCE client challenge
-            // failed`), Vaultwarden 1.37.5 leaves it to the provider with SSO_PKCE=true (docs/configuration.md).
-            // Vaultwarden's main checks it itself too since b12874bd.
+            $code = self::ssoCode($server, $steps, 'wrong verifier', ['email' => 'sso-verifier@example.com']);
+            $steps['wrong verifier login'] = self::login($server, $code, str_repeat('x', 64));
 
             $code = self::ssoCode($server, $steps, 'denied', ['deny' => '1']);
             $steps['denied login'] = self::login($server, $code);
@@ -110,6 +109,45 @@ class SsoTest extends DifferentialTestCase
 
             return $steps;
         });
+    }
+
+    /**
+     * What the provider can do wrong (the parameters of oidcUser() in
+     * fake-services.php): a user info about somebody else, and failures at
+     * the login and when the session is refreshed.
+     */
+    public function test_a_provider_that_fails(): void
+    {
+        $this->assertSameSsoFlows(function (Server $server): array {
+            $steps = [];
+            foreach ([['userinfo_sub' => 'somebody-else'], ['userinfo_fails' => '502'], ['userinfo_fails' => '403'], ['verified' => 'text-true']] as $index => $provider) {
+                $code = self::ssoCode($server, $steps, "failed login {$index}", ['email' => "sso-failed-{$index}@example.com", ...$provider]);
+                $steps["failed login {$index} login"] = self::login($server, $code);
+            }
+
+            foreach (['502', '429', '403', 'server_error', 'invalid_client', 'invalid_grant', 'access_denied'] as $failure) {
+                $steps["refresh with {$failure}"] = self::refreshAt($server, $steps, "refresh {$failure}", ['refresh_fails' => $failure]);
+            }
+            foreach (['502', '403', '401'] as $failure) {
+                $steps["user info with {$failure}"] = self::refreshAt($server, $steps, "user info {$failure}", ['offline' => '0', 'later_userinfo_fails' => $failure]);
+            }
+            $steps['user info that answers'] = self::refreshAt($server, $steps, 'without refresh token', ['offline' => '0']);
+
+            return $steps;
+        });
+    }
+
+    /**
+     * Log in at a provider that treats the user as told, and refresh the session.
+     *
+     * @param  array<string, Exchange>  $steps
+     * @param  array<string, string>  $provider
+     */
+    private static function refreshAt(Server $server, array &$steps, string $name, array $provider): Exchange
+    {
+        $login = self::login($server, self::ssoCode($server, $steps, $name, ['email' => 'sso-refresh@example.com', ...$provider]));
+
+        return $server->form('/identity/connect/token', ['grant_type' => 'refresh_token', 'client_id' => 'web', 'refresh_token' => $login->jsonString('refresh_token')]);
     }
 
     /**

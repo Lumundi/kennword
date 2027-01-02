@@ -65,7 +65,8 @@ while (true) {
     }
 
     [$status, $type, $content, $extra] = respond($method, $target, $headers, $body, $state) + [3 => []];
-    $reasons = [200 => 'OK', 204 => 'No Content', 302 => 'Found', 400 => 'Bad Request', 401 => 'Unauthorized', 404 => 'Not Found'];
+    $reasons = [200 => 'OK', 204 => 'No Content', 302 => 'Found', 400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not Found',
+        429 => 'Too Many Requests', 502 => 'Bad Gateway'];
     $response = "HTTP/1.1 {$status} ".($reasons[$status] ?? 'Error')."\r\nContent-Type: {$type}\r\nContent-Length: ".strlen($content)."\r\nConnection: close\r\n";
     foreach ($extra as $name => $value) {
         $response .= "{$name}: {$value}\r\n";
@@ -111,7 +112,10 @@ function respond(string $method, string $target, array $headers, string $body, s
  * the email), name and verified (true, false, text-true and text-false for
  * the strings some providers send, or absent); deny=1 answers
  * with an error instead, described by deny_description if given; pkce=ignore
- * plays a provider without PKCE, which ignores the challenge and the verifier.
+ * plays a provider without PKCE, which ignores the challenge and the verifier;
+ * offline=0 gives no refresh token; userinfo_sub names another subject at the
+ * user info; refresh_fails, userinfo_fails and later_userinfo_fails (which
+ * spares the first request) answer there with a failure, see oidcFailure().
  * Tokens are RS256 JWTs of a key made at start.
  *
  * @return array{int, string, string}
@@ -210,8 +214,23 @@ function oidcUser(array $query, string $email): array
     if (is_string($query['name'] ?? null)) {
         $user['preferred_username'] = $query['name'];
     }
+    // No claims: how the provider treats this user.
+    $user['test'] = array_filter(array_intersect_key($query, array_flip(['offline', 'userinfo_sub', 'refresh_fails', 'userinfo_fails', 'later_userinfo_fails'])), is_string(...));
 
     return $user;
+}
+
+/**
+ * The failure a test asks for: a status, whose body is no OAuth error, or
+ * the code of an OAuth error.
+ *
+ * @return array{int, string, string}
+ */
+function oidcFailure(string $failure): array
+{
+    return ctype_digit($failure)
+        ? [(int) $failure, 'text/html', '<html>Provider secret detail</html>']
+        : [$failure === 'invalid_client' ? 401 : 400, 'application/json', (string) json_encode(['error' => $failure, 'error_description' => 'Provider secret detail'])];
 }
 
 /**
@@ -254,6 +273,9 @@ function oidcToken(array $headers, array $form, string $host, string $state): ar
         if (! is_array($user)) {
             return $invalid('The refresh token is invalid');
         }
+        if (isset($user['test']['refresh_fails'])) {
+            return oidcFailure($user['test']['refresh_fails']);
+        }
         unlink($file);
         $nonce = null;
     } else {
@@ -268,10 +290,10 @@ function oidcToken(array $headers, array $form, string $host, string $state): ar
     file_put_contents("{$state}/oidc-access-".hash('sha256', $accessToken).'.json', json_encode($user));
     file_put_contents("{$state}/oidc-refresh-".hash('sha256', $refreshToken).'.json', json_encode($user));
     $idToken = oidcSign(['iss' => $issuer, 'sub' => $user['sub'], 'aud' => 'vaultwarden', 'iat' => $now, 'exp' => $now + 3600,
-        ...array_filter(['nonce' => $nonce]), ...array_diff_key($user, ['sub' => true])]);
+        ...array_filter(['nonce' => $nonce]), ...array_diff_key($user, ['sub' => true, 'test' => true])]);
 
     return [200, 'application/json', (string) json_encode(['access_token' => $accessToken, 'token_type' => 'Bearer', 'expires_in' => 3600,
-        'refresh_token' => $refreshToken, 'id_token' => $idToken], JSON_UNESCAPED_SLASHES)];
+        ...(($user['test']['offline'] ?? null) === '0' ? [] : ['refresh_token' => $refreshToken]), 'id_token' => $idToken], JSON_UNESCAPED_SLASHES)];
 }
 
 /**
@@ -283,7 +305,22 @@ function oidcUserInfo(array $headers, string $state): array
     $token = str_starts_with($headers['authorization'] ?? '', 'Bearer ') ? substr($headers['authorization'], 7) : '';
     $file = "{$state}/oidc-access-".hash('sha256', $token).'.json';
 
-    return is_file($file) ? [200, 'application/json', (string) file_get_contents($file)] : [401, 'application/json', '{"error":"invalid_token"}'];
+    $user = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+    if (! is_array($user)) {
+        return [401, 'application/json', '{"error":"invalid_token"}'];
+    }
+    $test = $user['test'] ?? [];
+    if (isset($test['userinfo_fails'])) {
+        return oidcFailure($test['userinfo_fails']);
+    }
+    if (isset($test['later_userinfo_fails'])) {
+        file_put_contents($file, json_encode([...$user, 'test' => ['userinfo_fails' => $test['later_userinfo_fails']]]));
+    }
+    if (isset($test['userinfo_sub'])) {
+        $user['sub'] = $test['userinfo_sub'];
+    }
+
+    return [200, 'application/json', (string) json_encode(array_diff_key($user, ['test' => true]))];
 }
 
 /**

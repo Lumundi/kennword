@@ -673,9 +673,19 @@ final class Cipher extends Model
         return self::query()->where('organization_uuid', $orgUuid)->count();
     }
 
-    public static function countOwnedByUser(string $userUuid): int
+    /**
+     * @return array<string, int> By user, for every user who has some
+     */
+    public static function countOwnedByAllUsers(): array
     {
-        return self::query()->where('user_uuid', $userUuid)->count();
+        $counts = [];
+        foreach (self::query()->toBase()->whereNotNull('user_uuid')->groupBy('user_uuid')->selectRaw('user_uuid, COUNT(*) AS number')->get() as $row) {
+            if (is_string($row->user_uuid) && is_numeric($row->number)) {
+                $counts[$row->user_uuid] = (int) $row->number;
+            }
+        }
+
+        return $counts;
     }
 
     /**

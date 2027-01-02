@@ -211,7 +211,6 @@ class AttachmentTest extends TestCase
 
     public function test_sharing_into_an_organization_brings_attachments_under_its_limit(): void
     {
-        // Unlike Vaultwarden: the attachments of a personal cipher used to enter an organization past its limit.
         $this->changeVaultwardenEnvironment(['ORG_ATTACHMENT_LIMIT' => '1']);
         $org = $this->postJson('/api/organizations', ['billingEmail' => 'billing@example.com', 'collectionName' => '2.first',
             'key' => '4.owner-key', 'name' => '2.org', 'planType' => 0], $this->auth)->json('id');
@@ -223,7 +222,7 @@ class AttachmentTest extends TestCase
             'collectionIds' => [$collection]];
 
         $this->putJson("/api/ciphers/{$this->cipherId}/share", $share, $this->auth)
-            ->assertStatus(400)->assertJsonPath('message', 'Attachment storage limit reached! Delete some attachments to free up space');
+            ->assertStatus(400)->assertJsonPath('message', 'Attachment storage limit exceeded with this file');
         $this->assertNull(Cipher::findByUuid($this->cipherId)?->organization_uuid);
         $this->assertSame([], CollectionCipher::collectionsOfCipher($this->cipherId));
 

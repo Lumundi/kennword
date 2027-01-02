@@ -66,10 +66,16 @@ class OrganizationTest extends TestCase
         $this->putJson("/api/organizations/{$org}", ['billingEmail' => "o'neil", 'name' => '2.x'], $this->owner)
             ->assertStatus(400)->assertJsonPath('message', "BillingEmail o\\'neil is not a valid email address");
 
+        // An update may bring the key pair of an organization without one, and blank keys do not count.
+        $rekey = fn (string $private, string $public) => $this->putJson("/api/organizations/{$org}", ['billingEmail' => 'new@example.com', 'name' => '2.renamed',
+            'keys' => ['encryptedPrivateKey' => $private, 'publicKey' => $public]], $this->owner)->assertStatus(200);
+        $rekey('2.private', ' ')->assertJsonPath('hasPublicAndPrivateKeys', false);
+
         $this->postJson("/api/organizations/{$org}/keys", ['encryptedPrivateKey' => '2.private', 'publicKey' => 'public'], $this->owner)
             ->assertJsonPath('publicKey', 'public')->assertJsonPath('privateKey', '2.private');
         $this->postJson("/api/organizations/{$org}/keys", ['encryptedPrivateKey' => '2.x', 'publicKey' => 'x'], $this->owner)
             ->assertStatus(400)->assertJsonPath('message', 'Organization Keys already exist');
+        $rekey('2.other', 'other')->assertJsonPath('hasPublicAndPrivateKeys', true);
         $this->get("/api/organizations/{$org}/public-key", $this->owner)->assertJsonPath('publicKey', 'public');
 
         // Others are no members.
@@ -81,6 +87,35 @@ class OrganizationTest extends TestCase
         $this->assertSame(0, Organization::query()->count());
         $this->assertSame(0, OrgCollection::query()->count());
         $this->assertSame(0, Membership::query()->count());
+    }
+
+    public function test_an_update_brings_the_first_key_pair(): void
+    {
+        $org = $this->createOrganization();
+        $this->putJson("/api/organizations/{$org}", ['billingEmail' => 'new@example.com', 'name' => '2.renamed',
+            'keys' => ['encryptedPrivateKey' => '2.late', 'publicKey' => 'late']], $this->owner)->assertStatus(200);
+        $this->get("/api/organizations/{$org}/public-key", $this->owner)->assertJsonPath('publicKey', 'late');
+    }
+
+    public function test_missing_access_flags_are_off_and_blank_external_ids_none(): void
+    {
+        $org = $this->createOrganization();
+        $this->postJson("/api/organizations/{$org}/users/invite", ['emails' => ['member@example.com'], 'groups' => [], 'type' => 2], $this->owner)->assertStatus(200);
+        $member = Membership::query()->where('user_uuid', $this->memberUser->uuid)->sole();
+
+        $collection = $this->postJson("/api/organizations/{$org}/collections", ['name' => '2.new', 'externalId' => '  ', 'groups' => [], 'users' => [['id' => $member->uuid]]],
+            $this->owner)->assertStatus(200)->assertJsonPath('externalId', null)->json('id');
+        $this->assertIsString($collection);
+        $this->get("/api/organizations/{$org}/collections/{$collection}/users", $this->owner)
+            ->assertExactJson([['hidePasswords' => false, 'id' => $member->uuid, 'manage' => false, 'readOnly' => false]]);
+        $this->postJson("/api/organizations/{$org}/collections", ['name' => '2.new', 'groups' => [], 'users' => [['id' => $member->uuid, 'manage' => null]]], $this->owner)
+            ->assertStatus(422);
+
+        $this->assertFalse($member->setExternalId(' '));
+        $this->assertTrue($member->setExternalId('directory-id'));
+        $this->assertFalse($member->setExternalId('directory-id'));
+        $this->assertTrue($member->setExternalId(' '));
+        $this->assertNull($member->external_id);
     }
 
     public function test_members(): void

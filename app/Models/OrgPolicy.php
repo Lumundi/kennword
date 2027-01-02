@@ -240,47 +240,64 @@ final class OrgPolicy extends Model
     }
 
     /**
-     * two_factor::enforce_2fa_policy: the user, now without two-factor login,
-     * is revoked from organizations below admin that require it.
+     * two_factor::enforce_2fa_policy: a user without two-factor login is
+     * revoked from organizations below admin that require it. Once the last
+     * method is removed ($acceptedToo), that includes organizations the user
+     * only accepted; at a login it does not, as an accepted member still has
+     * to set up a method before being confirmed.
      *
      * @throws ApiError
      */
-    public static function enforceTwoFactorForUser(User $user, string $actUserUuid, int $deviceType, string $ip): void
+    public static function enforceTwoFactorForUser(User $user, string $actUserUuid, int $deviceType, string $ip, bool $acceptedToo): void
     {
         foreach (Membership::findByUserAndPolicy($user->uuid, self::TYPE_TWO_FACTOR_AUTHENTICATION) as $member) {
-            if (! $member->typeBelow(Membership::TYPE_ADMIN)) {
+            if (! $member->typeBelow(Membership::TYPE_ADMIN) || (! $acceptedToo && $member->status !== Membership::STATUS_CONFIRMED)) {
                 continue;
             }
-            if (app(Config::class)->mailEnabled()) {
-                $org = Organization::findByUuid($member->org_uuid) ?? throw new \LogicException("Organization {$member->org_uuid} is missing");
-                Mail::send2faRemovedFromOrg($user->email, $org->name);
-            }
-            $member->revoke();
-            $member->save();
-            Event::log(Event::ORGANIZATION_USER_REVOKED_TWO_FACTOR_NON_COMPLIANCE, $member->uuid, $member->org_uuid, $actUserUuid, $deviceType, $ip);
+            $org = Organization::findByUuid($member->org_uuid) ?? throw new \LogicException("Organization {$member->org_uuid} is missing");
+            self::revokeWithoutTwoFactor($member, $user, $org, $actUserUuid, $deviceType, $ip);
         }
     }
 
     /**
-     * two_factor::enforce_2fa_policy_for_org: confirmed members below admin
-     * without two-factor login are revoked.
+     * two_factor::enforce_2fa_policy_for_org: accepted and confirmed members
+     * below admin without two-factor login are revoked, except whoever
+     * enables the policy.
      *
      * @throws ApiError
      */
     public static function enforceTwoFactorForOrg(string $orgUuid, string $actUserUuid, int $deviceType, string $ip): void
     {
         $org = Organization::findByUuid($orgUuid) ?? throw new \LogicException("Organization {$orgUuid} is missing");
-        foreach (Membership::findConfirmedByOrg($orgUuid) as $member) {
-            if (! $member->typeBelow(Membership::TYPE_ADMIN) || TwoFactor::findByUser($member->user_uuid)->isNotEmpty()) {
+        foreach (Membership::findByOrg($orgUuid) as $member) {
+            if (! in_array($member->status, [Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED], true)
+                || ! $member->typeBelow(Membership::TYPE_ADMIN) || $member->user_uuid === $actUserUuid
+                || TwoFactor::findByUser($member->user_uuid)->isNotEmpty()) {
                 continue;
             }
-            if (app(Config::class)->mailEnabled()) {
-                $user = User::findByUuid($member->user_uuid) ?? throw new \LogicException("User {$member->user_uuid} is missing");
+            $user = User::findByUuid($member->user_uuid) ?? throw new \LogicException("User {$member->user_uuid} is missing");
+            self::revokeWithoutTwoFactor($member, $user, $org, $actUserUuid, $deviceType, $ip);
+        }
+    }
+
+    /**
+     * The mail comes last, and failing to send it changes nothing: a broken
+     * mail server must not keep members in who lost their access.
+     *
+     * @throws ApiError
+     */
+    private static function revokeWithoutTwoFactor(Membership $member, User $user, Organization $org, string $actUserUuid, int $deviceType, string $ip): void
+    {
+        $member->revoke();
+        $member->save();
+        Event::log(Event::ORGANIZATION_USER_REVOKED_TWO_FACTOR_NON_COMPLIANCE, $member->uuid, $member->org_uuid, $actUserUuid, $deviceType, $ip);
+
+        if (app(Config::class)->mailEnabled()) {
+            try {
                 Mail::send2faRemovedFromOrg($user->email, $org->name);
+            } catch (ApiError $error) {
+                logger()->error("Error sending the 2FA policy removal email: {$error->debugText()}");
             }
-            $member->revoke();
-            $member->save();
-            Event::log(Event::ORGANIZATION_USER_REVOKED_TWO_FACTOR_NON_COMPLIANCE, $member->uuid, $member->org_uuid, $actUserUuid, $deviceType, $ip);
         }
     }
 

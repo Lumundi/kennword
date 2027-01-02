@@ -129,14 +129,15 @@ final class Membership extends Model
     }
 
     /**
-     * Whether the external id changed; no empty ones in the database.
+     * Whether the external id changed; no blank ones in the database.
      */
     public function setExternalId(?string $externalId): bool
     {
+        $externalId = $externalId === null || trim($externalId) === '' ? null : $externalId;
         if ($this->external_id === $externalId) {
             return false;
         }
-        $this->external_id = $externalId === '' ? null : $externalId;
+        $this->external_id = $externalId;
 
         return true;
     }
@@ -217,6 +218,7 @@ final class Membership extends Model
             'useResetPassword' => $config->mailEnabled(),
             'ssoBound' => false,
             'useSso' => false,
+            'ssoEnabled' => false,
             'useKeyConnector' => false,
             'useSecretsManager' => false,
             'usePasswordManager' => true,
@@ -230,12 +232,14 @@ final class Membership extends Model
             'useOrganizationDomains' => false,
             'usePam' => false,
             'usePhishingBlocker' => false,
+            'useAutomaticUserConfirmation' => false,
             'organizationUserId' => $this->uuid,
             'providerId' => null,
             'providerName' => null,
             'providerType' => null,
             'familySponsorshipFriendlyName' => null,
             'familySponsorshipAvailable' => false,
+            'isAdminInitiated' => false,
             // The enterprise tier.
             'productTierType' => 3,
             'keyConnectorEnabled' => false,
@@ -244,6 +248,7 @@ final class Membership extends Model
             'familySponsorshipValidUntil' => null,
             'familySponsorshipToDelete' => null,
             'accessSecretsManager' => false,
+            'accessPam' => false,
             // Only managers with access to all may create collections.
             'limitCollectionCreation' => $this->typeBelow(self::TYPE_MANAGER) || ! $this->access_all,
             'limitCollectionDeletion' => true,
@@ -538,14 +543,6 @@ final class Membership extends Model
     }
 
     /**
-     * @return Collection<int, self>
-     */
-    public static function findConfirmedByOrg(string $orgUuid): Collection
-    {
-        return self::query()->where('org_uuid', $orgUuid)->where('status', self::STATUS_CONFIRMED)->get();
-    }
-
-    /**
      * Confirmed owners and admins, and managers with access to all.
      *
      * @return Collection<int, self>
@@ -641,7 +638,7 @@ final class Membership extends Model
     }
 
     /**
-     * Confirmed memberships in organizations where a policy is enabled.
+     * Accepted and confirmed memberships in organizations where a policy is enabled.
      *
      * @return Collection<int, self>
      */
@@ -656,7 +653,7 @@ final class Membership extends Model
                         ->where('org_policies.atype', '=', $policyType)
                         ->where('org_policies.enabled', '=', true);
                 })
-                ->where('users_organizations.status', self::STATUS_CONFIRMED)
+                ->whereIn('users_organizations.status', [self::STATUS_ACCEPTED, self::STATUS_CONFIRMED])
                 ->get();
         } catch (QueryException) {
             return new Collection;

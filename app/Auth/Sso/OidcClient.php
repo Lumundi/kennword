@@ -139,6 +139,7 @@ final readonly class OidcClient
         try {
             $tokens = $this->tokenRequest($params);
         } catch (TokenRequestError $error) {
+            // 400 whatever the reason: the code is used up, so asking again cannot help.
             throw ApiError::message("Failed to contact token endpoint: {$error->getMessage()}");
         }
 
@@ -159,48 +160,76 @@ final readonly class OidcClient
     }
 
     /**
-     * Client::user_info
+     * Client::user_info: the claims of the token's user, who must be the
+     * expected subject (OpenID Connect Core 5.3.2) where one is known. The
+     * error has status 400 when the provider refuses the token, and 503
+     * when it cannot answer (user_info_error_status).
      *
      * @throws ApiError
      */
-    public function userInfo(string $accessToken): stdClass
+    public function userInfo(string $accessToken, ?string $expectedSubject): stdClass
     {
+        $failed = static fn (string $reason, int $status = 503): ApiError => ApiError::message("Request to user_info endpoint failed: {$reason}", $status);
+
         try {
             [$status, $body, $headers] = HttpClient::send('GET', $this->userInfoEndpoint, [
                 'Accept' => 'application/json',
                 'Authorization' => "Bearer {$accessToken}",
             ], enforceBlock: false, redirects: false);
         } catch (ApiError) {
-            throw ApiError::message('Request to user_info endpoint failed: Request failed');
+            throw $failed('Request failed');
         }
 
+        if (self::isOutage($status)) {
+            throw $failed('Request failed');
+        }
         if ($status !== 200) {
-            throw ApiError::message('Request to user_info endpoint failed: Server returned invalid response: unexpected HTTP status code');
+            throw $failed('Server returned invalid response: unexpected HTTP status code', $status === 401 ? 400 : 503);
         }
         $contentType = $headers['content-type'] ?? 'application/json';
         if (! self::hasEssence($contentType, 'application/json')) {
-            throw ApiError::message('Request to user_info endpoint failed: Other error: unexpected response Content-Type: '.EscapeDebug::debug($contentType));
+            throw $failed('Other error: unexpected response Content-Type: '.EscapeDebug::debug($contentType));
         }
         $claims = json_decode($body);
         if (! $claims instanceof stdClass || ! is_string($claims->sub ?? null) || ! self::hasBooleanClaims($claims)) {
-            throw ApiError::message('Request to user_info endpoint failed: Failed to parse server response');
+            throw $failed('Failed to parse server response');
+        }
+        if ($expectedSubject !== null && $claims->sub !== $expectedSubject) {
+            throw $failed('Failed to verify claims', 400);
         }
 
         return $claims;
     }
 
     /**
-     * Client::check_validity: an access token without refresh token stays valid while the provider still answers to it.
+     * Client::login_user_info: at login the code is used up already, so any
+     * failure is a plain 400, like one of the token endpoint.
      *
      * @throws ApiError
+     */
+    public function loginUserInfo(string $accessToken, string $expectedSubject): stdClass
+    {
+        try {
+            return $this->userInfo($accessToken, $expectedSubject);
+        } catch (ApiError $error) {
+            throw $error->withStatus(400);
+        }
+    }
+
+    /**
+     * Client::check_validity: an access token without refresh token stays valid while the provider still answers to it.
+     *
+     * @throws ApiError With a 5xx status while the provider is down, which does not end the session
      */
     public static function checkValidity(Config $config, string $accessToken): void
     {
         $client = self::cached($config);
         try {
-            $client->userInfo($accessToken);
+            // Only the access token is kept after the login, so no subject is expected.
+            $client->userInfo($accessToken, null);
         } catch (ApiError $error) {
-            throw ApiError::silent("Failed to retrieve user info, token has probably been invalidated: {$error->getMessage()}");
+            throw $error->isServerError() ? $error
+                : ApiError::silent("Failed to retrieve user info, token has probably been invalidated: {$error->getMessage()}", $error->status);
         }
     }
 
@@ -211,7 +240,7 @@ final readonly class OidcClient
      *
      * @return array{?string, string, ?int}
      *
-     * @throws ApiError
+     * @throws ApiError With status 400 when the provider refuses the token, and 503 when it cannot answer
      */
     public static function exchangeRefreshToken(Config $config, string $refreshToken): array
     {
@@ -225,15 +254,17 @@ final readonly class OidcClient
                 $result = ['refresh_token' => self::stringField($tokens, 'refresh_token'), 'access_token' => self::stringField($tokens, 'access_token'),
                     'expires_in' => self::expiresIn($tokens)];
             } catch (TokenRequestError $error) {
-                logger()->error("Request to exchange_refresh_token endpoint failed: {$error->display}");
-                $result = ['error' => "Request to exchange_refresh_token endpoint failed: {$error->display}"];
+                logger()->error("Request to exchange_refresh_token endpoint failed: {$error->getMessage()}");
+                $result = ['error' => "Request to exchange_refresh_token endpoint failed: {$error->getMessage()}", 'status' => $error->status];
             }
             Cache::put($key, $result, 30);
         }
 
         $error = $result['error'] ?? null;
         if (is_string($error)) {
-            throw ApiError::message($error);
+            $status = $result['status'] ?? null;
+
+            throw ApiError::message($error, is_int($status) ? $status : 400);
         }
         $newRefreshToken = $result['refresh_token'] ?? null;
         $accessToken = $result['access_token'] ?? null;
@@ -265,7 +296,7 @@ final readonly class OidcClient
     /**
      * Client::get_client: CoreProviderMetadata::discover_async and the client made from it.
      *
-     * @throws ApiError
+     * @throws ApiError With status 503: no session ends because the provider is down or set up wrongly
      */
     private static function discover(Config $config): self
     {
@@ -287,7 +318,7 @@ final readonly class OidcClient
             }
             $jwks = self::fetchJson($jwksUri, ['application/json', 'application/jwk-set+json']);
         } catch (DiscoveryError $error) {
-            throw ApiError::message("Failed to discover OpenID provider: {$error->getMessage()}");
+            throw ApiError::message("Failed to discover OpenID provider: {$error->getMessage()}", 503);
         }
 
         $methods = $metadata->token_endpoint_auth_methods_supported ?? null;
@@ -299,17 +330,17 @@ final readonly class OidcClient
                 $basicAuth = false;
             } else {
                 $advertised = implode(', ', array_map(static fn (mixed $method): string => is_string($method) ? self::authMethodDebug($method) : '?', $methods));
-                throw ApiError::message("No supported auth_methods (only basic or request body), advertised: {{$advertised}}");
+                throw ApiError::message("No supported auth_methods (only basic or request body), advertised: {{$advertised}}", 503);
             }
         }
 
         $tokenEndpoint = $metadata->token_endpoint ?? null;
         if (! is_string($tokenEndpoint)) {
-            throw ApiError::message('Failed to discover token_url, cannot proceed');
+            throw ApiError::message('Failed to discover token_url, cannot proceed', 503);
         }
         $userInfoEndpoint = $metadata->userinfo_endpoint ?? null;
         if (! is_string($userInfoEndpoint)) {
-            throw ApiError::message('Failed to discover user_info url, cannot proceed');
+            throw ApiError::message('Failed to discover user_info url, cannot proceed', 503);
         }
 
         $keys = is_array($jwks->keys ?? null) ? array_values(array_filter($jwks->keys, static fn (mixed $key): bool => $key instanceof stdClass)) : [];
@@ -330,6 +361,9 @@ final readonly class OidcClient
         try {
             [$status, $body, $headers] = HttpClient::send('GET', $url, ['Accept' => 'application/json'], enforceBlock: false, redirects: false);
         } catch (ApiError) {
+            throw new DiscoveryError('Request failed');
+        }
+        if (self::isOutage($status)) {
             throw new DiscoveryError('Request failed');
         }
         if ($status !== 200) {
@@ -369,37 +403,40 @@ final readonly class OidcClient
 
         try {
             [$status, $body, $responseHeaders] = HttpClient::send('POST', $this->tokenEndpoint, $headers, FormUrlencoded::encodePairs($params), enforceBlock: false, redirects: false);
-        } catch (ApiError $error) {
-            throw new TokenRequestError('Request('.EscapeDebug::debug($error->getMessage()).')', 'Request failed');
+        } catch (ApiError) {
+            throw new TokenRequestError('Request failed', 503);
+        }
+        if (self::isOutage($status)) {
+            throw new TokenRequestError('Request failed', 503);
         }
 
         if ($status !== 200) {
             if ($body === '') {
-                throw new TokenRequestError('Other("server returned empty error response")', 'Other error: server returned empty error response');
+                throw new TokenRequestError('Other error: server returned empty error response', 503);
             }
             $error = json_decode($body);
             if (! $error instanceof stdClass || ! is_string($error->error ?? null)) {
-                throw new TokenRequestError('Parse(..)', 'Failed to parse server response');
+                throw new TokenRequestError('Failed to parse server response', 503);
             }
 
-            throw new TokenRequestError(self::serverResponseDebug($error), 'Server returned error response: '.self::serverResponseDisplay($error));
+            // invalid_client is about this server's registration, not the user's session.
+            throw new TokenRequestError('Server returned error response: '.self::serverResponseDisplay($error),
+                in_array($error->error, ['invalid_client', 'server_error', 'temporarily_unavailable'], true) ? 503 : 400);
         }
         $contentType = $responseHeaders['content-type'] ?? null;
         if ($contentType !== null && ! self::hasEssence($contentType, 'application/json')) {
-            $other = 'Unexpected response Content-Type: '.EscapeDebug::debug($contentType).', should be `application/json`';
-
-            throw new TokenRequestError('Other('.EscapeDebug::debug($other).')', "Other error: {$other}");
+            throw new TokenRequestError('Other error: Unexpected response Content-Type: '.EscapeDebug::debug($contentType).', should be `application/json`', 503);
         }
 
         $tokens = json_decode($body);
         if (! $tokens instanceof stdClass || ! is_string($tokens->access_token ?? null) || ! is_string($tokens->token_type ?? null)
             || strtolower($tokens->token_type) !== 'bearer') {
-            throw new TokenRequestError('Parse(..)', 'Failed to parse server response');
+            throw new TokenRequestError('Failed to parse server response', 503);
         }
         // The ID token's claims are parsed with the response.
         $idToken = is_string($tokens->id_token ?? null) ? Jws::parse($tokens->id_token) : null;
         if ($idToken !== null && ! self::hasBooleanClaims($idToken->payload)) {
-            throw new TokenRequestError('Parse(..)', 'Failed to parse server response');
+            throw new TokenRequestError('Failed to parse server response', 503);
         }
 
         return $tokens;
@@ -517,21 +554,6 @@ final readonly class OidcClient
     }
 
     /**
-     * The Debug form of RequestTokenError::ServerResponse(StandardErrorResponse { .. }).
-     * BasicErrorResponseType prints its code as it came, without quotes.
-     */
-    private static function serverResponseDebug(stdClass $error): string
-    {
-        $type = self::stringField($error, 'error') ?? '';
-        $description = self::stringField($error, 'error_description');
-        $uri = self::stringField($error, 'error_uri');
-        $description = $description === null ? 'None' : 'Some('.EscapeDebug::debug($description).')';
-        $uri = $uri === null ? 'None' : 'Some('.EscapeDebug::debug($uri).')';
-
-        return "ServerResponse(StandardErrorResponse { error: {$type}, error_description: {$description}, error_uri: {$uri} })";
-    }
-
-    /**
      * The Display form of StandardErrorResponse: the code, then ": description" and " (see uri)".
      */
     private static function serverResponseDisplay(stdClass $error): string
@@ -558,10 +580,18 @@ final readonly class OidcClient
         return strtolower(trim(explode(';', $contentType)[0])) === $expected;
     }
 
+    /**
+     * OidcHttpClient::call: with these the provider did not handle the
+     * request, whatever the body says.
+     */
+    private static function isOutage(int $status): bool
+    {
+        return ($status >= 500 && $status <= 599) || $status === 408 || $status === 429;
+    }
+
     private static function reason(int $status): string
     {
-        return [400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not Found', 500 => 'Internal Server Error',
-            502 => 'Bad Gateway', 503 => 'Service Unavailable'][$status] ?? '';
+        return [400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not Found'][$status] ?? '';
     }
 
     /**

@@ -36,7 +36,7 @@ final readonly class AuthenticatorController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $user = $headers->user;
-        $data->validate($user, false, $this->config);
+        $data->validate($user, $this->config);
 
         $twoFactor = TwoFactor::findByUserAndType($user->uuid, TwoFactor::TYPE_AUTHENTICATOR);
         [$enabled, $key] = $twoFactor === null ? [false, Random::base32(20)] : [true, $twoFactor->data];

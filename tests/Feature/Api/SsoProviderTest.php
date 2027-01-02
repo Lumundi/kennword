@@ -64,7 +64,7 @@ class SsoProviderTest extends TestCase
 
         foreach (['text-false', 'text-true'] as $verified) {
             $this->login($this->ssoCode(['email' => 'victim@example.com', 'verified' => $verified]))
-                ->assertStatus(400)->assertJsonPath('message', 'Failed to contact token endpoint: Parse(..)');
+                ->assertStatus(400)->assertJsonPath('message', 'Failed to contact token endpoint: Failed to parse server response');
         }
         $this->assertNull((SsoUser::findByMail('victim@example.com') ?? [null, null])[1]);
 
@@ -171,6 +171,86 @@ class SsoProviderTest extends TestCase
                 $this->login($code)->assertStatus(200);
             }
         }
+    }
+
+    /**
+     * OpenID Connect Core 5.3.2: claims of the user info for another subject
+     * must not be used, or they could name another user's address.
+     */
+    public function test_the_user_info_must_be_about_the_user_of_the_id_token(): void
+    {
+        $this->login($this->ssoCode(['email' => 'sub@example.com', 'sub' => 'SubOne', 'userinfo_sub' => 'SubTwo']))
+            ->assertStatus(400)->assertJsonPath('message', 'Request to user_info endpoint failed: Failed to verify claims');
+        $this->assertSame(0, User::query()->count());
+        $this->login($this->ssoCode(['email' => 'sub@example.com', 'sub' => 'SubOne', 'userinfo_sub' => 'SubOne']))->assertStatus(200);
+    }
+
+    /**
+     * The code is used up once the user info is asked, so a provider that
+     * is down then answers like one that refuses.
+     */
+    public function test_a_provider_that_fails_during_the_login_is_a_400(): void
+    {
+        foreach (['502' => 'Request failed', '403' => 'Server returned invalid response: unexpected HTTP status code'] as $failure => $reason) {
+            $this->login($this->ssoCode(['email' => 'down@example.com', 'userinfo_fails' => (string) $failure]))
+                ->assertStatus(400)->assertJsonPath('message', "Request to user_info endpoint failed: {$reason}");
+        }
+        $this->assertSame(0, User::query()->count());
+    }
+
+    /**
+     * The clients log out on invalid_grant, so they only get it when the
+     * provider refuses the session, not while it is down or set up wrongly.
+     */
+    public function test_an_outage_of_the_provider_ends_no_session(): void
+    {
+        $this->changeVaultwardenEnvironment(['LOGIN_RATELIMIT_MAX_BURST' => '100']);
+        $refresh = fn (string $token): TestResponse => $this->call('POST', '/identity/connect/token', [], [], [], ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'],
+            http_build_query(['grant_type' => 'refresh_token', 'client_id' => 'web', 'refresh_token' => $token]));
+        $outage = function (TestResponse $response): void {
+            $response->assertStatus(503)->assertJsonPath('message', 'Unable to refresh login credentials, try again later');
+            // What the provider said only goes to the log.
+            $this->assertStringNotContainsString('endpoint', (string) $response->getContent());
+            $this->assertStringNotContainsString('secret detail', (string) $response->getContent());
+        };
+        $ended = static fn (TestResponse $response): TestResponse => $response->assertStatus(400)->assertExactJson(['error' => 'invalid_grant']);
+
+        // With the provider's refresh token.
+        foreach (['502', '429', '403', 'server_error', 'temporarily_unavailable', 'invalid_client'] as $failure) {
+            $outage($refresh($this->sessionAt(['refresh_fails' => $failure])));
+        }
+        foreach (['invalid_grant', 'invalid_request', 'access_denied'] as $failure) {
+            $ended($refresh($this->sessionAt(['refresh_fails' => $failure])));
+        }
+        // Without one the user info tells whether the access token is still good.
+        foreach (['502', '429', '403'] as $failure) {
+            $outage($refresh($this->sessionAt(['offline' => '0', 'later_userinfo_fails' => $failure])));
+        }
+        $ended($refresh($this->sessionAt(['offline' => '0', 'later_userinfo_fails' => '401'])));
+        $refresh($this->sessionAt(['offline' => '0']))->assertStatus(200);
+
+        // A provider that cannot be discovered, or not any more.
+        $token = $this->sessionAt([]);
+        $authority = 'https://'.self::$servicesHost;
+        foreach (["{$authority}/none", 'https://127.0.0.1:1/oidc'] as $gone) {
+            $this->changeVaultwardenEnvironment(['SSO_AUTHORITY' => $gone]);
+            $outage($refresh($token));
+        }
+        $this->changeVaultwardenEnvironment(['SSO_AUTHORITY' => "{$authority}/oidc"]);
+        $refresh($token)->assertStatus(200);
+    }
+
+    /**
+     * The refresh token of a session at a provider that treats the user as told.
+     *
+     * @param  array<string, string>  $provider
+     */
+    private function sessionAt(array $provider): string
+    {
+        $token = $this->login($this->ssoCode(['email' => 'session@example.com', ...$provider]))->assertStatus(200)->json('refresh_token');
+        $this->assertIsString($token);
+
+        return $token;
     }
 
     /**

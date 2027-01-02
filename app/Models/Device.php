@@ -304,6 +304,19 @@ final class Device extends Model
     }
 
     /**
+     * @return array<string, DateTimeImmutable> By user, for every user with a device
+     */
+    public static function findLastActiveByAllUsers(): array
+    {
+        $dates = [];
+        foreach (self::query()->groupBy('user_uuid')->selectRaw('user_uuid, MAX(updated_at) AS updated_at')->get() as $device) {
+            $dates[$device->user_uuid] = $device->updated_at;
+        }
+
+        return $dates;
+    }
+
+    /**
      * @return Collection<int, self>
      */
     public static function findPushDevicesByUser(string $userUuid): Collection

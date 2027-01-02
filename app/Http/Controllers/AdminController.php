@@ -125,7 +125,7 @@ final readonly class AdminController
      */
     public function adminDisabled(): Response
     {
-        return new Response("The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it", 200, [
+        return new Response("The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it", 404, [
             'Content-Type' => 'text/plain; charset=utf-8',
         ]);
     }
@@ -301,14 +301,21 @@ final readonly class AdminController
     {
         $this->token($request);
 
+        // For all users at once, not with queries for each of them.
+        $cipherCounts = Cipher::countOwnedByAllUsers();
+        $attachments = Attachment::countAndSizeByAllUsers();
+        $lastActives = Device::findLastActiveByAllUsers();
+
         $users = [];
         foreach (User::getAll() as [$user, $ssoIdentifier]) {
-            $lastActive = $user->lastActive();
+            $lastActive = $lastActives[$user->uuid] ?? null;
+            [$attachmentCount, $attachmentSize] = $attachments[$user->uuid] ?? [0, 0];
             $users[] = [
                 ...$user->toApi(),
-                'cipher_count' => Cipher::countOwnedByUser($user->uuid),
-                'attachment_count' => Attachment::countByUser($user->uuid),
-                'attachment_size' => Attachment::displaySize(Attachment::sizeByUser($user->uuid)),
+                'organizations' => self::organizationsWithRoles($user),
+                'cipher_count' => $cipherCounts[$user->uuid] ?? 0,
+                'attachment_count' => $attachmentCount,
+                'attachment_size' => Attachment::displaySize($attachmentSize),
                 'user_enabled' => $user->enabled,
                 'created_at' => self::localDateTime($user->created_at),
                 'last_active' => $lastActive === null ? 'Never' : self::localDateTime($lastActive),
@@ -317,6 +324,17 @@ final readonly class AdminController
         }
 
         return $this->renderPage('admin/users', $users);
+    }
+
+    /**
+     * The clients are shown a Manager as a Custom member, but the admin panel tells the two roles apart.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function organizationsWithRoles(User $user): array
+    {
+        return array_values(Membership::findConfirmedByUser($user->uuid)
+            ->map(static fn (Membership $member): array => [...$member->toApiProfile(), 'type' => $member->atype])->all());
     }
 
     /**
@@ -485,7 +503,7 @@ final readonly class AdminController
 
         TwoFactor::deleteAllByUser($user->uuid);
         Device::clearTwofactorRememberByUser($user->uuid);
-        OrgPolicy::enforceTwoFactorForUser($user, self::ACTING_ADMIN_USER, self::DEVICE_TYPE, $token->ip);
+        OrgPolicy::enforceTwoFactorForUser($user, self::ACTING_ADMIN_USER, self::DEVICE_TYPE, $token->ip, acceptedToo: true);
         $user->totp_recover = null;
         $user->save();
 
@@ -540,7 +558,7 @@ final readonly class AdminController
             throw ApiError::message("Can't change the type of the last owner");
         }
 
-        // Membership::change_type of Vaultwarden 1.38.0: the access to all
+        // Membership::change_type: the access to all
         // collections follows the new role. The dialog only has the role, so
         // a Manager keeps it, and only a Manager.
         $managesAllCollections = $member->atype === Membership::TYPE_MANAGER && $member->access_all;
@@ -991,6 +1009,7 @@ final readonly class AdminController
             'logged_in' => true,
             'urlpath' => $this->config->string('domain_path'),
             'sso_enabled' => $this->config->bool('sso_enabled'),
+            'custom_roles_enabled' => $this->config->bool('experimental_custom_roles'),
         ]));
     }
 

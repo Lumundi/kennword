@@ -50,7 +50,7 @@ final readonly class TwoFactorController
     public function getRecover(Headers $headers, Request $request): Response
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
-        $data->validate($headers->user, true, $this->config);
+        $data->validate($headers->user, $this->config);
 
         return Json::response(Json::sorted(['code' => $headers->user->totp_recover, 'object' => 'twoFactorRecover']));
     }
@@ -106,7 +106,7 @@ final readonly class TwoFactorController
     {
         Device::clearTwofactorRememberByUser($user->uuid);
         if (TwoFactor::findByUser($user->uuid)->isEmpty()) {
-            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $deviceType, $ip);
+            OrgPolicy::enforceTwoFactorForUser($user, $user->uuid, $deviceType, $ip, acceptedToo: true);
         }
     }
 

@@ -45,7 +45,7 @@ final readonly class WebauthnController
             throw ApiError::message('Configured `DOMAIN` is not compatible with Webauthn');
         }
         $user = $headers->user;
-        $data->validate($user, false, $this->config);
+        $data->validate($user, $this->config);
 
         [$enabled, $registrations] = self::registrations($user->uuid);
 

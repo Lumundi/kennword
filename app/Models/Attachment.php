@@ -146,9 +146,23 @@ final class Attachment extends Model
         return self::sumOfSizes(self::query()->join('ciphers', 'ciphers.uuid', '=', 'attachments.cipher_uuid')->where('ciphers.organization_uuid', $orgUuid)->sum('attachments.file_size'));
     }
 
-    public static function countByUser(string $userUuid): int
+    /**
+     * How many attachments the users' own ciphers have, and their bytes.
+     *
+     * @return array<string, array{int, int}> By user, for every user who has some
+     */
+    public static function countAndSizeByAllUsers(): array
     {
-        return self::query()->join('ciphers', 'ciphers.uuid', '=', 'attachments.cipher_uuid')->where('ciphers.user_uuid', $userUuid)->count();
+        $result = [];
+        $rows = self::query()->toBase()->join('ciphers', 'ciphers.uuid', '=', 'attachments.cipher_uuid')->whereNotNull('ciphers.user_uuid')
+            ->groupBy('ciphers.user_uuid')->selectRaw('ciphers.user_uuid, COUNT(*) AS number, SUM(attachments.file_size) AS size')->get();
+        foreach ($rows as $row) {
+            if (is_string($row->user_uuid) && is_numeric($row->number)) {
+                $result[$row->user_uuid] = [(int) $row->number, self::sumOfSizes($row->size)];
+            }
+        }
+
+        return $result;
     }
 
     public static function countByOrg(string $orgUuid): int

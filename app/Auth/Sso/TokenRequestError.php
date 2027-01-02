@@ -5,14 +5,15 @@ namespace App\Auth\Sso;
 use RuntimeException;
 
 /**
- * RequestTokenError of oauth2: why a token request failed. The message is
- * its Debug form, which Vaultwarden reports for the code exchange; the
- * refresh reports its Display form.
+ * RequestTokenError of oauth2: why a token request failed, in its Display form.
  */
 final class TokenRequestError extends RuntimeException
 {
-    public function __construct(string $debug, public readonly string $display)
+    /**
+     * @param  int  $status  refresh_error_status: 400 when the provider refused the token, 503 when it could not handle the request
+     */
+    public function __construct(string $message, public readonly int $status)
     {
-        parent::__construct($debug);
+        parent::__construct($message);
     }
 }

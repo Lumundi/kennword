@@ -119,7 +119,7 @@ final readonly class EmailController
     {
         $data = PasswordOrOtpData::fromFields(Body::json($request));
         $user = $headers->user;
-        $data->validate($user, false, $this->config);
+        $data->validate($user, $this->config);
 
         $twoFactor = TwoFactor::findByUserAndType($user->uuid, TwoFactor::TYPE_EMAIL);
         [$enabled, $email] = $twoFactor === null ? [false, null] : [true, self::tokenData($twoFactor->data)['email']];
@@ -145,9 +145,7 @@ final readonly class EmailController
             throw ApiError::message('Email 2FA is disabled');
         }
 
-        TwoFactor::findByUserAndType($user->uuid, TwoFactor::TYPE_EMAIL)?->deleteTwoFactor();
-
-        // Not on until the code comes back.
+        // Not on until the code comes back; a method that is on already stays until then.
         $data = self::newTokenData($email, self::generateToken());
         TwoFactor::new($user->uuid, TwoFactor::TYPE_EMAIL_VERIFICATION_CHALLENGE, self::encodeTokenData($data))->save();
         Mail::sendToken($data['email'], (string) $data['last_token']);
@@ -280,13 +278,14 @@ final readonly class EmailController
     public static function obscureEmail(string $email): string
     {
         $at = strrpos($email, '@');
-        $name = $at === false ? '' : substr($email, 0, $at);
-        $domain = $at === false ? $email : substr($email, $at + 1);
-        $length = mb_strlen($name);
+        if ($at === false) {
+            return str_repeat('*', mb_strlen($email, 'UTF-8'));
+        }
+        $name = substr($email, 0, $at);
+        $length = mb_strlen($name, 'UTF-8');
+        $keep = $length > 3 ? 2 : 0;
 
-        $obscured = $length >= 1 && $length <= 3 ? str_repeat('*', $length) : substr($name, 0, 2).str_repeat('*', max(0, $length - 2));
-
-        return "{$obscured}@{$domain}";
+        return mb_substr($name, 0, $keep, 'UTF-8').str_repeat('*', $length - $keep).substr($email, $at);
     }
 
     /**
