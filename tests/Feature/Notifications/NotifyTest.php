@@ -137,7 +137,7 @@ class NotifyTest extends TestCase
 
     public function test_send_changes_and_anonymous_access(): void
     {
-        $send = ['type' => 0, 'key' => '2.key', 'name' => '2.name', 'text' => ['text' => '2.t', 'hidden' => false],
+        $send = ['type' => 0, 'authType' => 2, 'key' => '2.key', 'name' => '2.name', 'text' => ['text' => '2.t', 'hidden' => false],
             'deletionDate' => Dates::format(Dates::now()->modify('+7 days')), 'disabled' => false];
         $created = $this->postJson('/api/sends', $send, $this->auth)->assertStatus(200);
         $id = $this->stringOf($created->json('id'));

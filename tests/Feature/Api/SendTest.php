@@ -5,10 +5,13 @@ namespace Tests\Feature\Api;
 use App\Auth\AuthMethod;
 use App\Auth\Jwt;
 use App\Auth\LoginClaims;
+use App\Http\ApiError;
+use App\Mail\Transport;
 use App\Models\Device;
 use App\Models\Membership;
 use App\Models\OrgPolicy;
 use App\Models\Send;
+use App\Models\SendOtp;
 use App\Models\User;
 use App\Support\Dates;
 use App\Support\Random;
@@ -16,8 +19,11 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Mailer\Envelope;
+use Symfony\Component\Mime\Message;
 use Tests\Attributes\Parity;
 use Tests\Concerns\UsesVaultwardenDatabase;
+use Tests\Fakes\MailTransportFake;
 use Tests\TestCase;
 
 /**
@@ -69,14 +75,18 @@ class SendTest extends TestCase
 
         $this->get('/api/sends', $this->auth)->assertJsonPath('object', 'list')->assertJsonCount(1, 'data');
         $this->get("/api/sends/{$id}", $this->auth)->assertJsonPath('id', $id);
-        $this->get('/api/sends/'.Random::uuid(), $this->auth)->assertStatus(400)->assertJsonPath('message', 'Send not found');
+        $this->get('/api/sends/'.Random::uuid(), $this->auth)->assertStatus(404)->assertJsonPath('message', 'Resource not found.');
 
         // Without a password the old one stays.
-        $this->putJson("/api/sends/{$id}", $this->text(['name' => '2.renamed', 'text' => ['text' => '2.u']]), $this->auth)
+        $this->putJson("/api/sends/{$id}", $this->text(['name' => '2.renamed', 'text' => ['text' => '2.u'], 'authType' => 1]), $this->auth)
             ->assertJsonPath('name', '2.renamed')->assertJsonPath('text.text', '2.u')->assertJsonPath('authType', 1)->assertJsonPath('maxAccessCount', null);
         $this->putJson("/api/sends/{$id}", [...$this->text(), 'type' => 1, 'file' => ['fileName' => '2.f']], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', "Sends can't change type");
         $this->put("/api/sends/{$id}/remove-password", [], $this->auth)->assertJsonPath('authType', 2)->assertJsonPath('password', null);
+        // Without a stored password, one has to come along; otherwise the Send would be open to everyone.
+        $this->putJson("/api/sends/{$id}", $this->text(['authType' => 1]), $this->auth)->assertStatus(400)->assertJsonPath('message', 'A password is required');
+        $this->putJson("/api/sends/{$id}", $this->text(['password' => 'new']), $this->auth)->assertJsonPath('authType', 1);
+        $this->putJson("/api/sends/{$id}", $this->text(), $this->auth)->assertJsonPath('authType', 2)->assertJsonPath('password', null);
 
         $this->delete("/api/sends/{$id}", [], $this->auth)->assertStatus(200)->assertContent('');
         $this->assertNull(Send::findByUuid($id));
@@ -86,12 +96,14 @@ class SendTest extends TestCase
     {
         $this->postJson('/api/sends', [...$this->text(), 'type' => 1, 'file' => []], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'File sends should use /api/sends/file/v2');
-        $this->postJson('/api/sends', [...$this->text(), 'type' => 5], $this->auth)->assertStatus(400)->assertJsonPath('message', 'Invalid Send type');
+        $this->postJson('/api/sends', [...$this->text(), 'type' => 5], $this->auth)->assertStatus(422);
+        $this->postJson('/api/sends', $this->text(['authType' => 3]), $this->auth)->assertStatus(422);
+        $this->postJson('/api/sends', array_diff_key($this->text(), ['authType' => true]), $this->auth)->assertStatus(422);
         $this->postJson('/api/sends', [...$this->text(), 'text' => null], $this->auth)->assertStatus(400)->assertJsonPath('message', 'Send data not provided');
         $this->postJson('/api/sends', $this->text(['deletionDate' => Dates::format(Dates::now()->modify('+32 days'))]), $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'You cannot have a Send with a deletion date that far into the future. Adjust the Deletion Date to a value less than 31 days from now and try again.');
         $this->postJson('/api/sends', $this->text(['emails' => 'a@example.com']), $this->auth)
-            ->assertStatus(400)->assertJsonPath('message', 'Sends with email verification is not supported');
+            ->assertStatus(400)->assertJsonPath('message', 'Email are disabled, cannot send verification code');
         $this->postJson('/api/sends', $this->text(['maxAccessCount' => 'x']), $this->auth)->assertStatus(400)->assertJsonPath('message', "Can't convert to number");
         $this->postJson('/api/sends', $this->text(['maxAccessCount' => 2_147_483_648]), $this->auth)->assertStatus(400)->assertJsonPath('message', 'Number does not fit in i32');
         $this->postJson('/api/sends', $this->text(['deletionDate' => 'tomorrow']), $this->auth)->assertStatus(422);
@@ -152,16 +164,14 @@ class SendTest extends TestCase
 
         $this->upload("/api/sends/{$id}/file/{$fileId}", UploadedFile::fake()->createWithContent('2.other', 'hello world'))
             ->assertStatus(400)->assertJsonPath('message', 'Send file name does not match.');
-        $this->upload("/api/sends/{$id}/file/{$fileId}", UploadedFile::fake()->createWithContent('2.file/name', 'hello'))
-            ->assertStatus(400)->assertJsonPath('message', 'Send file size does not match.');
         $this->upload("/api/sends/{$id}/file/0123", UploadedFile::fake()->createWithContent('2.file/name', 'hello world'))
             ->assertStatus(400)->assertJsonPath('message', 'Send file does not match send data.');
         $this->upload("/api/sends/{$id}/file/{$fileId}", UploadedFile::fake()->createWithContent('2.file/name', 'hello world'))->assertStatus(200)->assertContent('');
         $this->upload("/api/sends/{$id}/file/{$fileId}", UploadedFile::fake()->createWithContent('2.file/name', 'hello world'))
-            ->assertStatus(400)->assertJsonPath('message', 'Io');
+            ->assertStatus(400)->assertJsonPath('message', 'File has already been uploaded.');
         // The CLI may send just the end of the name.
         $this->upload("/api/sends/{$id}/file/{$fileId}", UploadedFile::fake()->createWithContent('name', 'hello world'))
-            ->assertStatus(400)->assertJsonPath('message', 'Io');
+            ->assertStatus(400)->assertJsonPath('message', 'File has already been uploaded.');
 
         $token = $this->string($this->accessToken((string) Send::findByUuid($id)?->accessId())->json('access_token'));
         $this->post('/api/sends/access', [], ['Authorization' => "Bearer {$token}"])->assertJsonPath('file.id', $fileId);
@@ -191,6 +201,85 @@ class SendTest extends TestCase
         $this->assertDirectoryDoesNotExist(dirname(Send::filePath($id, $fileId)));
     }
 
+    public function test_a_file_of_another_size_deletes_its_send(): void
+    {
+        $created = $this->postJson('/api/sends/file/v2', $this->file('2.f', 11), $this->auth);
+        $id = $this->string($created->json('sendResponse.id'));
+        $upload = "/api/sends/{$id}/file/{$this->string($created->json('sendResponse.file.id'))}";
+
+        $this->upload($upload, UploadedFile::fake()->createWithContent('2.f', 'hello'))
+            ->assertStatus(400)->assertJsonPath('message', 'Send file size does not match.');
+        $this->assertNull(Send::findByUuid($id));
+        $this->upload($upload, UploadedFile::fake()->createWithContent('2.f', 'hello world'))
+            ->assertStatus(404)->assertJsonPath('message', 'Resource not found.');
+    }
+
+    #[Parity('template:email/sends_otp')]
+    #[Parity('template:email/sends_otp.html')]
+    public function test_email_verification(): void
+    {
+        $mails = new MailTransportFake;
+        $this->app->instance(Transport::class, $mails);
+        $this->changeVaultwardenEnvironment(['SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com']);
+
+        $created = $this->postJson('/api/sends', $this->text(['emails' => ' Kim@Example.com, alex@example.com ']), $this->auth)->assertStatus(200)
+            ->assertJsonPath('authType', 0)->assertJsonPath('emails', 'kim@example.com, alex@example.com');
+        $id = $this->string($created->json('id'));
+        $accessId = $this->string($created->json('accessId'));
+        $required = ['error' => 'invalid_request', 'kind' => 'expected_server', 'send_access_error_type' => 'email_and_otp_required'];
+
+        $this->accessToken($accessId)->assertStatus(400)->assertJsonPath('send_access_error_type', 'email_required');
+        // Another address gets the same answer, but no mail.
+        $this->accessToken($accessId, email: 'other@example.com')->assertStatus(400)->assertExactJson($required);
+        $this->assertSame([], $mails->sent);
+
+        $this->accessToken($accessId, email: 'KIM@example.com ')->assertStatus(400)->assertExactJson($required);
+        $code = SendOtp::findBySendAndEmail($id, 'kim@example.com')->code ?? '';
+        $this->assertMatchesRegularExpression('/^[0-9]{6}$/', $code);
+        $this->assertStringContainsString($code, $mails->last('kim@example.com')['text']);
+        // No second mail within 30 seconds.
+        $this->accessToken($accessId, email: 'kim@example.com')->assertExactJson($required);
+        $this->assertCount(1, $mails->sent);
+
+        $wrong = $code === '000000' ? '111111' : '000000';
+        $this->accessToken($accessId, email: 'kim@example.com', otp: $wrong)->assertExactJson($required);
+        // The code belongs to its address.
+        $this->accessToken($accessId, email: 'alex@example.com', otp: $code)->assertExactJson($required);
+        $token = $this->string($this->accessToken($accessId, email: 'kim@example.com', otp: $code)->assertStatus(200)->json('access_token'));
+        $this->post('/api/sends/access', [], ['Authorization' => "Bearer {$token}"])->assertStatus(200)->assertJsonPath('text.text', '2.t');
+        // And works once.
+        $this->accessToken($accessId, email: 'kim@example.com', otp: $code)->assertStatus(400)->assertExactJson($required);
+
+        $expired = SendOtp::new($id, 'kim@example.com', '123456');
+        $expired->expiration_date = Dates::now()->modify('-1 second');
+        $expired->store();
+        $this->accessToken($accessId, email: 'kim@example.com', otp: '123456')->assertExactJson($required);
+
+        // Without mail nobody gets in, and a list that went missing opens nothing either.
+        $this->changeVaultwardenEnvironment(['_ENABLE_SMTP' => 'false']);
+        $this->accessToken($accessId, email: 'kim@example.com')->assertStatus(404)->assertJsonPath('send_access_error_type', 'send_id_invalid');
+        DB::table('sends')->where('uuid', $id)->update(['emails' => null]);
+        $this->accessToken($accessId)->assertStatus(404)->assertJsonPath('send_access_error_type', 'send_id_invalid');
+
+        $this->putJson("/api/sends/{$id}", $this->text(['password' => 'pw']), $this->auth)->assertJsonPath('emails', null)->assertJsonPath('authType', 1);
+    }
+
+    public function test_a_code_that_could_not_be_mailed_is_dropped(): void
+    {
+        $this->app->instance(Transport::class, new class implements Transport
+        {
+            public function send(Message $message, Envelope $envelope): void
+            {
+                throw ApiError::message('SMTP error');
+            }
+        });
+        $this->changeVaultwardenEnvironment(['SMTP_HOST' => 'localhost', 'SMTP_FROM' => 'vault@example.com']);
+        $accessId = $this->string($this->postJson('/api/sends', $this->text(['emails' => 'kim@example.com']), $this->auth)->json('accessId'));
+
+        $this->accessToken($accessId, email: 'kim@example.com')->assertStatus(400)->assertJsonPath('message', 'SMTP error');
+        $this->assertSame(0, SendOtp::query()->count());
+    }
+
     public function test_invalid_file_sends(): void
     {
         $this->postJson('/api/sends/file/v2', $this->text(), $this->auth)->assertStatus(400)->assertJsonPath('message', 'Send content is not a file');
@@ -217,8 +306,7 @@ class SendTest extends TestCase
     public function test_the_storage_limit_counts_the_size_field(): void
     {
         foreach (['{"Size":1024}', '{"size":"1000","Size":24}', '[24]', '[24, 1]', '{"size":1.5}', '{"size":"x"}'] as $data) {
-            $send = Send::new(Send::TYPE_FILE, '2.old', $data, '2.k', Dates::now()->modify('+1 day'));
-            $send->user_uuid = $this->user->uuid;
+            $send = Send::new($this->user->uuid, Send::TYPE_FILE, '2.old', $data, '2.k', Dates::now()->modify('+1 day'));
             $send->save();
         }
 
@@ -244,8 +332,7 @@ class SendTest extends TestCase
     #[Parity('config:SENDS_ALLOWED')]
     public function test_sends_can_be_disallowed(): void
     {
-        $send = Send::new(Send::TYPE_TEXT, '2.old', '{}', '2.k', Dates::now()->modify('+1 day'));
-        $send->user_uuid = $this->user->uuid;
+        $send = Send::new($this->user->uuid, Send::TYPE_TEXT, '2.old', '{}', '2.k', Dates::now()->modify('+1 day'));
         $send->save();
 
         $this->changeVaultwardenEnvironment(['SENDS_ALLOWED' => 'false']);
@@ -289,6 +376,11 @@ class SendTest extends TestCase
             'text' => ['text' => '2.t', 'hidden' => false],
             'deletionDate' => Dates::format(Dates::now()->modify('+7 days')),
             'disabled' => false,
+            'authType' => match (true) {
+                isset($changes['emails']) => Send::AUTH_EMAIL,
+                isset($changes['password']) => Send::AUTH_PASSWORD,
+                default => Send::AUTH_NONE,
+            },
             ...$changes,
         ];
     }
@@ -304,9 +396,10 @@ class SendTest extends TestCase
     /**
      * @return TestResponse<Response>
      */
-    private function accessToken(?string $accessId, ?string $password = null): TestResponse
+    private function accessToken(?string $accessId, ?string $password = null, ?string $email = null, ?string $otp = null): TestResponse
     {
-        $fields = array_filter(['grant_type' => 'send_access', 'client_id' => 'send', 'send_id' => $accessId, 'password_hash_b64' => $password], static fn (?string $value): bool => $value !== null);
+        $fields = array_filter(['grant_type' => 'send_access', 'client_id' => 'send', 'send_id' => $accessId, 'password_hash_b64' => $password,
+            'email' => $email, 'otp' => $otp], static fn (?string $value): bool => $value !== null);
 
         return $this->call('POST', '/identity/connect/token', server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'], content: http_build_query($fields));
     }

@@ -194,7 +194,7 @@ class NotificationsTest extends DifferentialTestCase
 
             $send = $step('create send', $server->json('POST', '/api/sends', SendTest::text(['password' => 'pw']), $auth));
             $sendId = $send->jsonString('id');
-            $step('update send', $server->json('PUT', "/api/sends/{$sendId}", SendTest::text(['name' => '2.renamed']), $auth));
+            $step('update send', $server->json('PUT', "/api/sends/{$sendId}", SendTest::text(['name' => '2.renamed', 'authType' => 1]), $auth));
             $step('remove send password', $server->send('PUT', "/api/sends/{$sendId}/remove-password", $auth));
             $access = $server->form('/identity/connect/token', ['grant_type' => 'send_access', 'client_id' => 'send', 'send_id' => $send->jsonString('accessId')]);
             $step('access send', $server->send('POST', '/api/sends/access', ['Authorization' => 'Bearer '.$access->jsonString('access_token')]));

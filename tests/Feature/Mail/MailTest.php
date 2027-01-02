@@ -103,8 +103,9 @@ class MailTest extends TestCase
         Mail::sendTest('kim@example.com');
         Mail::sendAdminAccountRecovery('kim@example.com', 'Kim', 'Org', true, true, false);
         Mail::sendProtectedActionToken('kim@example.com', '123456');
+        Mail::sendSendsOtp('kim@example.com', '123456');
 
-        $this->assertCount(31, $this->mails->sent);
+        $this->assertCount(32, $this->mails->sent);
         foreach ($this->mails->sent as $mail) {
             $this->assertNotSame('', $mail['subject']);
             $this->assertNotSame('', $mail['text']);

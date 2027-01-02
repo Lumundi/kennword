@@ -37,6 +37,7 @@ use App\Models\Invitation;
 use App\Models\OrganizationApiKey;
 use App\Models\OrgPolicy;
 use App\Models\Send;
+use App\Models\SendOtp;
 use App\Models\SsoAuth;
 use App\Models\SsoUser;
 use App\Models\TwoFactor;
@@ -47,6 +48,7 @@ use App\Support\Dates;
 use App\Support\EscapeDebug;
 use App\Support\FormUrlencoded;
 use App\Support\Push;
+use App\Support\Random;
 use App\Support\RateLimiter;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -167,6 +169,8 @@ final readonly class IdentityController
                 // Fields without aliases.
                 Body::optionalFormField($data, ['send_id']),
                 Body::optionalFormField($data, ['password_hash_b64']),
+                Body::optionalFormField($data, ['email']),
+                Body::optionalFormField($data, ['otp']),
                 $ip,
             ),
             default => throw ApiError::message('Invalid type', logMessage: EscapeDebug::of($grantType)),
@@ -175,13 +179,14 @@ final readonly class IdentityController
 
     /**
      * The send_access grant (auth::send::SendTokens): a two-minute token for
-     * the Send behind an access id, checked against its password.
+     * the Send behind an access id, checked against its password or a code
+     * sent to one of its email addresses.
      *
      * @param  callable(): string  $clientId  Required, but checked after the rate limit
      *
      * @throws ApiError
      */
-    private function sendAccessLogin(callable $clientId, ?string $accessId, ?string $password, string $ip): Response
+    private function sendAccessLogin(callable $clientId, ?string $accessId, ?string $password, ?string $email, ?string $otp, string $ip): Response
     {
         $this->limiter->check('unauthenticated', $ip);
         $clientId();
@@ -202,13 +207,20 @@ final readonly class IdentityController
         if (! $send->isAccessible()) {
             throw $invalid("Send {$sendId}, not accessible", 'send_id_invalid');
         }
+        // Without a list, a Send with email verification would be open to everyone with the link.
+        if ($send->auth_type === Send::AUTH_EMAIL && $send->emails === null) {
+            throw $invalid("Send {$sendId}, email verification without any emails", 'send_id_invalid');
+        }
+        if ($send->emails !== null) {
+            if (! $this->config->mailEnabled()) {
+                throw $invalid("Send {$sendId}, email disabled but require verification", 'send_id_invalid');
+            }
+            $this->checkSendOtp($send, $send->emails, $email, $otp);
+        }
 
         if ($send->password_hash !== null) {
             if ($password === null) {
-                throw ApiError::json(
-                    Json::sorted(['kind' => 'expected_server', 'error' => 'invalid_request', 'send_access_error_type' => 'password_hash_b64_required']),
-                    'Password required',
-                );
+                throw self::sendAccessRequires('password_hash_b64_required', 'Password required');
             }
             if (! $send->checkPassword($password)) {
                 throw $invalid("Send {$sendId}, Invalid password from {$ip}", 'password_hash_b64_invalid');
@@ -224,6 +236,63 @@ final readonly class IdentityController
             'token_type' => 'Bearer',
             'scope' => 'api.send.access',
         ]));
+    }
+
+    /**
+     * Email verification: the recipient names one of the Send's addresses,
+     * gets a code there and comes back with it. Any other address is
+     * answered the same way, so that the list stays hidden.
+     *
+     * @throws ApiError
+     */
+    private function checkSendOtp(Send $send, string $emails, ?string $email, ?string $otp): void
+    {
+        $email = mb_strtolower(trim((string) $email));
+        if ($email === '') {
+            throw self::sendAccessRequires('email_required', 'Email validation required');
+        }
+        $required = self::sendAccessRequires('email_and_otp_required', 'Email OTP required');
+        if (! in_array($email, array_map(trim(...), explode(',', $emails)), true)) {
+            throw $required;
+        }
+
+        $stored = SendOtp::findBySendAndEmail($send->uuid, $email);
+        if ($otp !== null) {
+            if ($stored === null || ! hash_equals($stored->code, $otp) || Dates::now() >= $stored->expiration_date) {
+                throw $required;
+            }
+            $stored->consume();
+
+            return;
+        }
+
+        // At most one mail in 30 seconds.
+        if ($stored === null || Dates::now() >= $stored->revision_date->modify('+30 seconds')) {
+            $size = $this->config->int('email_token_size');
+            $new = SendOtp::new($send->uuid, $email, $size < 1 ? '' : Random::numeric($size));
+            $new->store();
+            try {
+                Mail::sendSendsOtp($email, $new->code);
+            } catch (ApiError $error) {
+                try {
+                    $new->consume();
+                } catch (ApiError) {
+                    // The mail's error counts.
+                }
+
+                throw $error;
+            }
+        }
+
+        throw $required;
+    }
+
+    /**
+     * SendTokens::expected_error: what the client still has to ask for.
+     */
+    private static function sendAccessRequires(string $type, string $log): ApiError
+    {
+        return ApiError::json(Json::sorted(['kind' => 'expected_server', 'error' => 'invalid_request', 'send_access_error_type' => $type]), $log);
     }
 
     /**

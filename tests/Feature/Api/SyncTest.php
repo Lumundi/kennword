@@ -66,7 +66,7 @@ class SyncTest extends TestCase
             ->assertJsonPath('domains.object', 'domains')
             ->assertJsonPath('domains.equivalentDomains', [])
             ->assertJsonCount(count($globals), 'domains.globalEquivalentDomains')
-            ->assertJsonPath('domains.globalEquivalentDomains.0', ['domains' => ['ameritrade.com', 'tdameritrade.com'], 'excluded' => false, 'type' => 2])
+            ->assertJsonPath('domains.globalEquivalentDomains.0', ['domains' => ['youtube.com', 'google.com', 'gmail.com'], 'excluded' => false, 'type' => 0])
             ->assertJsonPath('userDecryption', [
                 'masterPasswordUnlock' => [
                     'kdf' => ['iterations' => 600000, 'kdfType' => 0, 'memory' => null, 'parallelism' => null],
@@ -112,6 +112,8 @@ class SyncTest extends TestCase
         $send->user_uuid = $this->user->uuid;
         $send->name = '2.send';
         $send->atype = Send::TYPE_FILE;
+        $send->auth_type = Send::AUTH_PASSWORD;
+        $send->hide_email = false;
         $send->data = '{"FileName":"2.file","Size":1234,"SizeName":"1.21 KB"}';
         $send->akey = '2.key';
         $send->password_hash = "\x01\x02\xfe";
@@ -128,21 +130,22 @@ class SyncTest extends TestCase
             ->assertJsonPath('sends.0.text', null)
             ->assertJsonPath('sends.0.password', 'AQL-')
             ->assertJsonPath('sends.0.authType', 1)
+            ->assertJsonPath('sends.0.emails', null)
             ->assertJsonPath('sends.0.hideEmail', false)
             ->assertJsonPath('sends.0.expirationDate', null);
     }
 
     public function test_equivalent_domains(): void
     {
-        $this->putJson('/api/settings/domains', ['excludedGlobalEquivalentDomains' => [2], 'equivalentDomains' => [['a.example', 'b.example']]], $this->auth)
+        $this->putJson('/api/settings/domains', ['excludedGlobalEquivalentDomains' => [0], 'equivalentDomains' => [['a.example', 'b.example']]], $this->auth)
             ->assertStatus(200)->assertContent('{}');
-        $this->assertSame('[2]', $this->excludedGlobals());
+        $this->assertSame('[0]', $this->excludedGlobals());
 
         $this->get('/api/settings/domains', $this->auth)
             ->assertJsonPath('equivalentDomains', [['a.example', 'b.example']])
-            ->assertJsonPath('globalEquivalentDomains.0.type', 2)
+            ->assertJsonPath('globalEquivalentDomains.0.type', 0)
             ->assertJsonPath('globalEquivalentDomains.0.excluded', true);
-        $this->get('/api/sync', $this->auth)->assertJsonPath('domains.globalEquivalentDomains.0.type', 3);
+        $this->get('/api/sync', $this->auth)->assertJsonPath('domains.globalEquivalentDomains.0.type', 1);
 
         $this->postJson('/api/settings/domains', ['equivalentDomains' => [[1]]], $this->auth)->assertStatus(422);
         $this->postJson('/api/settings/domains', ['excludedGlobalEquivalentDomains' => ['2']], $this->auth)->assertStatus(422);

@@ -363,6 +363,16 @@ final class Mail
     }
 
     /**
+     * The code for a Send with email verification.
+     *
+     * @throws ApiError
+     */
+    public static function sendSendsOtp(string $address, string $code): void
+    {
+        self::send('email/sends_otp', $address, ['token' => $code]);
+    }
+
+    /**
      * get_text: the HTML template gives the subject, the text template the
      * plain body. Every string loses its HTML tags first.
      *

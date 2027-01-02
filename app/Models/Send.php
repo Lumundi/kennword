@@ -26,16 +26,17 @@ use stdClass;
  * `<SENDS_FOLDER>/<uuid>/<file id>`.
  *
  * @property string $uuid
- * @property ?string $user_uuid
- * @property ?string $organization_uuid
+ * @property string $user_uuid
  * @property string $name
  * @property ?string $notes
  * @property int $atype
+ * @property int $auth_type
  * @property string $data
  * @property string $akey
  * @property ?string $password_hash
  * @property ?string $password_salt
  * @property ?int $password_iter
+ * @property ?string $emails
  * @property ?int $max_access_count
  * @property int $access_count
  * @property DateTimeImmutable $creation_date
@@ -43,7 +44,7 @@ use stdClass;
  * @property ?DateTimeImmutable $expiration_date
  * @property DateTimeImmutable $deletion_date
  * @property bool $disabled
- * @property ?bool $hide_email
+ * @property bool $hide_email
  */
 final class Send extends Model
 {
@@ -52,11 +53,13 @@ final class Send extends Model
     public const int TYPE_FILE = 1;
 
     /**
-     * SendAuthType: Vaultwarden knows no email authentication (0) yet.
+     * SendAuthType: a code sent to one of the Send's email addresses, a password, or nothing.
      */
-    private const int AUTH_PASSWORD = 1;
+    public const int AUTH_EMAIL = 0;
 
-    private const int AUTH_NONE = 2;
+    public const int AUTH_PASSWORD = 1;
+
+    public const int AUTH_NONE = 2;
 
     /**
      * Send::set_password: PBKDF2 rounds over the client's password hash.
@@ -71,6 +74,7 @@ final class Send extends Model
     {
         return [
             'atype' => 'integer',
+            'auth_type' => 'integer',
             'password_hash' => Binary::class,
             'password_salt' => Binary::class,
             'password_iter' => 'integer',
@@ -90,22 +94,23 @@ final class Send extends Model
         return ['password_hash', 'password_salt'];
     }
 
-    public static function new(int $type, string $name, string $data, string $key, DateTimeImmutable $deletionDate): self
+    public static function new(string $userUuid, int $type, string $name, string $data, string $key, DateTimeImmutable $deletionDate, int $authType = self::AUTH_NONE): self
     {
         $now = Dates::now();
         $send = new self;
         $send->setRawAttributes([
             'uuid' => Random::uuid(),
-            'user_uuid' => null,
-            'organization_uuid' => null,
+            'user_uuid' => $userUuid,
             'name' => $name,
             'notes' => null,
             'atype' => $type,
+            'auth_type' => $authType,
             'data' => $data,
             'akey' => $key,
             'password_hash' => null,
             'password_salt' => null,
             'password_iter' => null,
+            'emails' => null,
             'max_access_count' => null,
             'access_count' => 0,
             'creation_date' => null,
@@ -113,7 +118,7 @@ final class Send extends Model
             'expiration_date' => null,
             'deletion_date' => null,
             'disabled' => false,
-            'hide_email' => null,
+            'hide_email' => false,
         ]);
         $send->creation_date = $now;
         $send->revision_date = $now;
@@ -166,6 +171,15 @@ final class Send extends Model
         $this->password_iter = self::PASSWORD_ITERATIONS;
         $this->password_salt = $salt;
         $this->password_hash = User::hashPassword($password, $salt, self::PASSWORD_ITERATIONS);
+    }
+
+    /**
+     * The comma separated addresses that may open the Send with a code.
+     */
+    public function setEmails(?string $emails): void
+    {
+        $emails = $emails === null ? '' : mb_strtolower(trim($emails));
+        $this->emails = $emails === '' ? null : $emails;
     }
 
     public function checkPassword(string $password): bool
@@ -238,15 +252,10 @@ final class Send extends Model
     }
 
     /**
-     * Sends of organizations are not implemented upstream either.
-     *
      * @return list<string> The users whose clients must sync
      */
     public function updateUsersRevision(): array
     {
-        if ($this->user_uuid === null) {
-            return [];
-        }
         User::updateUuidRevision($this->user_uuid);
 
         return [$this->user_uuid];
@@ -271,9 +280,10 @@ final class Send extends Model
             'maxAccessCount' => $this->max_access_count,
             'accessCount' => $this->access_count,
             'password' => $this->password_hash === null ? null : rtrim(strtr(base64_encode($this->password_hash), '+/', '-_'), '='),
-            'authType' => $this->password_hash === null ? self::AUTH_NONE : self::AUTH_PASSWORD,
+            'authType' => $this->auth_type,
             'disabled' => $this->disabled,
-            'hideEmail' => $this->hide_email ?? false,
+            'hideEmail' => $this->hide_email,
+            'emails' => $this->emails,
             'revisionDate' => Dates::format($this->revision_date),
             'expirationDate' => $this->expiration_date === null ? null : Dates::format($this->expiration_date),
             'deletionDate' => Dates::format($this->deletion_date),
@@ -305,7 +315,7 @@ final class Send extends Model
      */
     public function creatorIdentifier(): ?string
     {
-        if ($this->hide_email === true || $this->user_uuid === null) {
+        if ($this->hide_email) {
             return null;
         }
 

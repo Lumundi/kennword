@@ -281,7 +281,7 @@ final class Push
      */
     public static function sendUpdate(UpdateType $type, Send $send, Device $device): void
     {
-        if ($send->user_uuid !== null && Device::checkUserHasPushDevice($send->user_uuid)) {
+        if (Device::checkUserHasPushDevice($send->user_uuid)) {
             self::spawn([
                 'userId' => $send->user_uuid,
                 'organizationId' => null,

@@ -38,10 +38,11 @@ class JobSchedulerTest extends TestCase
     #[Parity('config:AUTH_REQUEST_PURGE_SCHEDULE')]
     #[Parity('config:DUO_CONTEXT_PURGE_SCHEDULE')]
     #[Parity('config:PURGE_INCOMPLETE_SSO_AUTH')]
+    #[Parity('config:PURGE_SENDS_OTP')]
     public function test_the_settings_choose_the_jobs_in_vaultwardens_order(): void
     {
         $this->assertSame(
-            ['send_purge', 'trash_purge', 'incomplete_2fa', 'emergency_request_timeout', 'emergency_notification_reminder', 'auth_request_purge', 'duo_context_purge', 'purge_incomplete_sso_auth'],
+            ['send_purge', 'trash_purge', 'incomplete_2fa', 'emergency_request_timeout', 'emergency_notification_reminder', 'auth_request_purge', 'duo_context_purge', 'purge_incomplete_sso_auth', 'purge_sends_otp'],
             $this->jobNames(),
         );
 
@@ -51,10 +52,10 @@ class JobSchedulerTest extends TestCase
         $this->changeVaultwardenEnvironment(['EVENTS_DAYS_RETAIN' => '0']);
         $this->assertNotContains('event_cleanup', $this->jobNames());
         $this->changeVaultwardenEnvironment(['EVENTS_DAYS_RETAIN' => '30']);
-        $this->assertSame(['auth_request_purge', 'duo_context_purge', 'event_cleanup', 'purge_incomplete_sso_auth'], array_slice($this->jobNames(), 5));
+        $this->assertSame(['auth_request_purge', 'duo_context_purge', 'event_cleanup', 'purge_incomplete_sso_auth', 'purge_sends_otp'], array_slice($this->jobNames(), 5));
 
         // A blank schedule disables a job; Duo's also needs Duo.
-        $this->changeVaultwardenEnvironment(['SEND_PURGE_SCHEDULE' => '', 'PURGE_INCOMPLETE_SSO_AUTH' => '', '_ENABLE_DUO' => 'false']);
+        $this->changeVaultwardenEnvironment(['SEND_PURGE_SCHEDULE' => '', 'PURGE_INCOMPLETE_SSO_AUTH' => '', 'PURGE_SENDS_OTP' => '', '_ENABLE_DUO' => 'false']);
         $this->assertSame(['trash_purge', 'incomplete_2fa', 'emergency_request_timeout', 'emergency_notification_reminder', 'auth_request_purge', 'event_cleanup'], $this->jobNames());
     }
 
@@ -180,8 +181,7 @@ class JobSchedulerTest extends TestCase
     {
         $user = User::new(bin2hex(random_bytes(4)).'@example.com');
         $user->save();
-        $send = Send::new(Send::TYPE_TEXT, 'name', '{}', 'key', Dates::now()->modify('-1 minute'));
-        $send->user_uuid = $user->uuid;
+        $send = Send::new($user->uuid, Send::TYPE_TEXT, 'name', '{}', 'key', Dates::now()->modify('-1 minute'));
         $send->save();
 
         return $send;

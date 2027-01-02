@@ -151,7 +151,7 @@ class MigrationTest extends TestCase
         $this->installation->set('emergency.takeover.token', $this->server->mailedToken('argon@example.com'));
 
         // Sends, a text with a password and a file.
-        $text = $this->ok($this->post('owner', '/api/sends', ['type' => 0, 'key' => '2.send-key', 'name' => '2.text-send', 'notes' => '2.send-notes',
+        $text = $this->ok($this->post('owner', '/api/sends', ['type' => 0, 'authType' => 1, 'key' => '2.send-key', 'name' => '2.text-send', 'notes' => '2.send-notes',
             'text' => ['text' => '2.secret-text', 'hidden' => true], 'password' => 'send-password', 'maxAccessCount' => 20, 'hideEmail' => true,
             'expirationDate' => self::days(20), 'deletionDate' => self::days(30), 'disabled' => false]));
         $this->installation->push('sends', [$text->jsonString('accessId'), 'send-password']);
@@ -212,7 +212,7 @@ class MigrationTest extends TestCase
         $this->ok($this->put('owner', "/api/ciphers/{$ciphers['card']}/archive"));
         $this->ok($this->post('owner', '/api/settings/domains', ['equivalentDomains' => [['example.org', 'example.net']], 'excludedGlobalEquivalentDomains' => [4]]));
         $this->fileSend('owner', 'file of a send written here');
-        $text = $this->ok($this->post('owner', '/api/sends', ['type' => 0, 'key' => '2.key', 'name' => '2.written-here', 'text' => ['text' => '2.t', 'hidden' => false],
+        $text = $this->ok($this->post('owner', '/api/sends', ['type' => 0, 'authType' => 2, 'key' => '2.key', 'name' => '2.written-here', 'text' => ['text' => '2.t', 'hidden' => false],
             'deletionDate' => self::days(30), 'disabled' => false]));
         $this->installation->push('sends', [$text->jsonString('accessId'), null]);
 
@@ -466,7 +466,7 @@ class MigrationTest extends TestCase
 
     private function fileSend(string $user, string $contents): void
     {
-        $created = $this->ok($this->post($user, '/api/sends/file/v2', ['type' => 1, 'key' => '2.send-key', 'name' => '2.file-send', 'file' => ['fileName' => '2.send-file'],
+        $created = $this->ok($this->post($user, '/api/sends/file/v2', ['type' => 1, 'authType' => 2, 'key' => '2.send-key', 'name' => '2.file-send', 'file' => ['fileName' => '2.send-file'],
             'fileLength' => strlen($contents), 'deletionDate' => self::days(30), 'disabled' => false]));
         $id = $created->jsonString('sendResponse.id');
         $this->ok($this->server->multipart("/api/sends/{$id}/file/{$created->jsonString('sendResponse.file.id')}", [['data', $contents, '2.send-file']],

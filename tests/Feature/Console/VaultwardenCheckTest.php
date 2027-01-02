@@ -45,8 +45,7 @@ class VaultwardenCheckTest extends TestCase
         $cipher->data = '{"username":"2.kim"}';
         $cipher->save();
         $this->attachment($cipher, 'abcdef0123456789abcd', withFile: true);
-        $send = Send::new(Send::TYPE_FILE, '2.send-name', '{"id":"0123456789abcdef","fileName":"2.file","size":4}', '2.key', new DateTimeImmutable('+1 day'));
-        $send->user_uuid = $user->uuid;
+        $send = Send::new($user->uuid, Send::TYPE_FILE, '2.send-name', '{"id":"0123456789abcdef","fileName":"2.file","size":4}', '2.key', new DateTimeImmutable('+1 day'));
         $send->save();
         mkdir("{$this->dataFolder}/sends/{$send->uuid}", recursive: true);
         file_put_contents("{$this->dataFolder}/sends/{$send->uuid}/0123456789abcdef", 'file');
@@ -55,7 +54,7 @@ class VaultwardenCheckTest extends TestCase
 
         $this->assertSame(0, $status, $output);
         $this->assertMatchesRegularExpression('/Booked migrations \.+ (\d+) of \1/', $output);
-        $this->assertMatchesRegularExpression('/Schema \.+ as Vaultwarden 1\.37\.5 creates it/', $output);
+        $this->assertMatchesRegularExpression('/Schema \.+ as Vaultwarden 1\.38\.0 creates it/', $output);
         $this->assertMatchesRegularExpression('/Users \.+ 1\b/', $output);
         $this->assertMatchesRegularExpression('/Files \.+ all found/', $output);
         $this->assertMatchesRegularExpression('/RSA key \.+ found, 2048 bits/', $output);

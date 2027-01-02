@@ -2,6 +2,7 @@
 
 namespace Tests\Differential;
 
+use RuntimeException;
 use Tests\Attributes\Parity;
 
 /**
@@ -36,7 +37,7 @@ class SendTest extends DifferentialTestCase
             $steps['get unknown'] = $server->send('GET', "/api/sends/{$unknown}", $auth);
             $steps['get invalid id'] = $server->send('GET', '/api/sends/not-a-uuid', $auth);
 
-            $steps['update keeps the password'] = $server->json('PUT', "/api/sends/{$id}", self::text(['name' => '2.renamed', 'text' => ['text' => '2.u'], 'disabled' => true]), $auth);
+            $steps['update keeps the password'] = $server->json('PUT', "/api/sends/{$id}", self::text(['name' => '2.renamed', 'text' => ['text' => '2.u'], 'disabled' => true, 'authType' => 1]), $auth);
             $steps['update with password'] = $server->json('PUT', "/api/sends/{$id}", self::text(['password' => 'other']), $auth);
             $steps['change type'] = $server->json('PUT', "/api/sends/{$id}", [...self::text(), 'type' => 1, 'file' => ['fileName' => '2.f']], $auth);
             $steps['update with emails'] = $server->json('PUT', "/api/sends/{$id}", self::text(['emails' => 'a@example.com']), $auth);
@@ -45,10 +46,13 @@ class SendTest extends DifferentialTestCase
             $steps['update bad count'] = $server->json('PUT', "/api/sends/{$id}", self::text(['maxAccessCount' => 'x']), $auth);
             $steps['update unknown'] = $server->json('PUT', "/api/sends/{$unknown}", self::text(), $auth);
             $steps['remove password'] = $server->send('PUT', "/api/sends/{$id}/remove-password", $auth);
+            $steps['password without a stored one'] = $server->json('PUT', "/api/sends/{$id}", self::text(['authType' => 1]), $auth);
             $steps['remove password unknown'] = $server->send('PUT', "/api/sends/{$unknown}/remove-password", $auth);
 
             $steps['file through the text route'] = $server->json('POST', '/api/sends', [...self::text(), 'type' => 1, 'file' => ['fileName' => '2.f']], $auth);
             $steps['invalid type'] = $server->json('POST', '/api/sends', [...self::text(), 'type' => 5], $auth);
+            $steps['invalid auth type'] = $server->json('POST', '/api/sends', self::text(['authType' => 3]), $auth);
+            $steps['no auth type'] = $server->json('POST', '/api/sends', array_diff_key(self::text(), ['authType' => true]), $auth);
             $steps['no text'] = $server->json('POST', '/api/sends', self::text(['text' => null]), $auth);
             $steps['text a string'] = $server->json('POST', '/api/sends', self::text(['name' => '2.string', 'text' => '2.just-a-string']), $auth);
             $steps['far deletion'] = $server->json('POST', '/api/sends', self::text(['deletionDate' => '2099-01-01T00:00:00Z']), $auth);
@@ -126,7 +130,6 @@ class SendTest extends DifferentialTestCase
 
             $steps['wrong name'] = $server->multipart($upload, [['data', 'hello world', '2.other']], $auth);
             $steps['bare name'] = $server->multipart($upload, [['data', 'hello world', 'z==']], $auth);
-            $steps['wrong size'] = $server->multipart($upload, [['data', 'hello', '2.iv/x|ct+y/z==']], $auth);
             $steps['wrong file id'] = $server->multipart("/api/sends/{$id}/file/0123", [['data', 'hello world', '2.iv/x|ct+y/z==']], $auth);
             $steps['a value'] = $server->multipart($upload, [['data', 'hello world']], $auth);
             $steps['no data'] = $server->multipart($upload, [['key', '2.k']], $auth);
@@ -154,6 +157,11 @@ class SendTest extends DifferentialTestCase
             $textToken = self::token($server, $text)->jsonString('access_token');
             $steps['file of a text send'] = $server->send('POST', "/api/sends/access/file/{$fileId}", ['Authorization' => "Bearer {$textToken}"]);
 
+            $other = $server->json('POST', '/api/sends/file/v2', self::file('2.f', 11), $auth);
+            $otherUpload = "/api/sends/{$other->jsonString('sendResponse.id')}/file/{$other->jsonString('sendResponse.file.id')}";
+            $steps['wrong size'] = $server->multipart($otherUpload, [['data', 'hello', '2.f']], $auth);
+            $steps['after a wrong size'] = $server->multipart($otherUpload, [['data', 'hello world', '2.f']], $auth);
+
             $steps['text through the file route'] = $server->json('POST', '/api/sends/file/v2', self::text(), $auth);
             $steps['no length'] = $server->json('POST', '/api/sends/file/v2', array_diff_key(self::file('2.f', 1), ['fileLength' => true]), $auth);
             $steps['negative length'] = $server->json('POST', '/api/sends/file/v2', self::file('2.f', -1), $auth);
@@ -166,6 +174,35 @@ class SendTest extends DifferentialTestCase
 
             $steps['delete'] = $server->send('DELETE', "/api/sends/{$id}", $auth);
             $steps['download after the delete'] = $server->send('GET', "{$url}?{$query}");
+
+            return $steps;
+        });
+    }
+
+    #[Parity('template:email/sends_otp')]
+    #[Parity('template:email/sends_otp.html')]
+    public function test_email_verification(): void
+    {
+        $this->assertSameMailFlows(function (Server $server): array {
+            [$auth] = CipherTest::session($server, 'send-otp@example.com');
+            $to = 'send-recipient@example.com';
+            $steps = [];
+
+            $steps['create'] = $created = $server->json('POST', '/api/sends', self::text(['emails' => " Other@example.com, {$to} "]), $auth);
+            $accessId = $created->jsonString('accessId');
+            $steps['no email'] = self::token($server, $accessId);
+            $steps['another email'] = self::token($server, $accessId, email: 'stranger@example.com');
+            $steps['email'] = self::token($server, $accessId, email: $to);
+            $mail = $server->mail($to);
+            $code = preg_match('/code is: ([0-9]+)/', $mail->text, $match) === 1 ? $match[1] : throw new RuntimeException('No code in the mail.');
+            $steps['wrong code'] = self::token($server, $accessId, email: $to, otp: 'x');
+            $steps['code'] = $token = self::token($server, $accessId, email: strtoupper($to), otp: $code);
+            $steps['access'] = $server->send('POST', '/api/sends/access', ['Authorization' => 'Bearer '.$token->jsonString('access_token')]);
+            $steps['code again'] = self::token($server, $accessId, email: $to, otp: $code);
+
+            $steps['without a list'] = $open = $server->json('POST', '/api/sends', self::text(['authType' => 0]), $auth);
+            $steps['token without a list'] = self::token($server, $open->jsonString('accessId'));
+            $steps['to a password'] = $server->json('PUT', "/api/sends/{$created->jsonString('id')}", self::text(['password' => 'pw']), $auth);
 
             return $steps;
         });
@@ -184,6 +221,11 @@ class SendTest extends DifferentialTestCase
             'text' => ['text' => '2.t', 'hidden' => false],
             'deletionDate' => gmdate('Y-m-d\TH:i:s\Z', time() + 7 * 86400),
             'disabled' => false,
+            'authType' => match (true) {
+                isset($changes['emails']) => 0,
+                isset($changes['password']) => 1,
+                default => 2,
+            },
             ...$changes,
         ];
     }
@@ -196,10 +238,10 @@ class SendTest extends DifferentialTestCase
         return [...self::text(), 'type' => 1, 'text' => null, 'file' => ['fileName' => $fileName], 'fileLength' => $length];
     }
 
-    private static function token(Server $server, string $accessId, ?string $password = null): Exchange
+    private static function token(Server $server, string $accessId, ?string $password = null, ?string $email = null, ?string $otp = null): Exchange
     {
         return $server->form('/identity/connect/token', array_filter(
-            ['grant_type' => 'send_access', 'client_id' => 'send', 'send_id' => $accessId, 'password_hash_b64' => $password],
+            ['grant_type' => 'send_access', 'client_id' => 'send', 'send_id' => $accessId, 'password_hash_b64' => $password, 'email' => $email, 'otp' => $otp],
             static fn (?string $value): bool => $value !== null,
         ));
     }

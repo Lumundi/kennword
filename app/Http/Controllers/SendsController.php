@@ -37,6 +37,8 @@ use stdClass;
  */
 final readonly class SendsController
 {
+    private const string NOT_FOUND = 'Resource not found.';
+
     private const string INACCESSIBLE = 'Send does not exist or is no longer available';
 
     public function __construct(
@@ -73,7 +75,7 @@ final readonly class SendsController
     public function getSend(Headers $headers, Request $request, string $sendId): Response
     {
         $send = Send::findByUuidAndUser(Uuid::parameter($request, $sendId), $headers->user->uuid)
-            ?? throw ApiError::message('Send not found', logMessage: 'Invalid send uuid or does not belong to user');
+            ?? throw ApiError::message(self::NOT_FOUND, 404, 'Invalid send uuid or does not belong to user');
 
         return Json::response($send->toApi());
     }
@@ -84,14 +86,12 @@ final readonly class SendsController
     public function postSend(Headers $headers, Request $request): Response
     {
         $data = SendData::fromFields(Body::json($request));
-        $this->enforceDisableSendPolicy($headers);
-        $this->enforceDisableHideEmailPolicy($data, $headers);
-
         if ($data->type === Send::TYPE_FILE) {
             throw ApiError::message('File sends should use /api/sends/file/v2');
         }
 
         $send = $this->createSend($data, $headers->user->uuid);
+        $this->enforceSendPolicy($send, $headers);
         $send->save();
         $this->nt->sendSendUpdate(UpdateType::SyncSendCreate, $send, $send->updateUsersRevision(), $headers->device);
 
@@ -104,12 +104,9 @@ final readonly class SendsController
     public function postSendFileV2(Headers $headers, Request $request): Response
     {
         $data = SendData::fromFields(Body::json($request));
-        $this->enforceDisableSendPolicy($headers);
-
         if ($data->type !== Send::TYPE_FILE) {
             throw ApiError::message('Send content is not a file');
         }
-        $this->enforceDisableHideEmailPolicy($data, $headers);
 
         $fileLength = $data->fileLength === null ? throw ApiError::message('Invalid send length') : NumberOrString::intoI64($data->fileLength);
         if ($fileLength < 0) {
@@ -136,6 +133,7 @@ final readonly class SendsController
         }
 
         $send = $this->createSend($data, $headers->user->uuid);
+        $this->enforceSendPolicy($send, $headers);
 
         $fileId = Send::generateFileId();
         [, $fileData] = JsonValue::decode($send->data);
@@ -166,13 +164,12 @@ final readonly class SendsController
         $fileId = Uuid::idParameter($request, $fileId);
         $data = UploadData::fromRequest($request);
 
-        $this->enforceDisableSendPolicy($headers);
-
         $send = Send::findByUuidAndUser($sendId, $headers->user->uuid)
-            ?? throw ApiError::message('Send not found. Unable to save the file.', logMessage: 'Invalid send uuid or does not belong to user.');
+            ?? throw ApiError::message(self::NOT_FOUND, 404, 'Invalid send uuid or does not belong to user.');
         if ($send->atype !== Send::TYPE_FILE) {
             throw ApiError::message('Send is not a file type send.');
         }
+        $this->enforceSendPolicy($send, $headers);
 
         $sendFile = self::sendFileData($send) ?? throw ApiError::message('Unable to decode send data as json.');
 
@@ -189,17 +186,21 @@ final readonly class SendsController
             throw ApiError::message('Send file does not match send data.', logMessage: "Expected id {$sendFile['id']} got {$fileId}");
         }
 
+        // Checked first, so that another upload cannot delete a Send whose file was uploaded.
+        $path = Send::filePath($sendId, $fileId);
+        if (file_exists($path)) {
+            throw ApiError::message('File has already been uploaded.');
+        }
+
+        // A file of another size than announced deletes its Send.
         $size = $data->size();
         if ($size !== $sendFile['size']) {
+            $send->deleteSend();
+            $this->nt->sendSendUpdate(UpdateType::SyncSendDelete, $send, $send->updateUsersRevision(), $headers->device);
+
             throw ApiError::message('Send file size does not match.', logMessage: "Expected a file size of {$sendFile['size']} got {$size}");
         }
 
-        // Written only if absent. Upstream's storage refuses an overwrite while
-        // copying, so the error arrives as an io::Error.
-        $path = Send::filePath($sendId, $fileId);
-        if (file_exists($path)) {
-            throw ApiError::message('Io', logMessage: 'ConditionNotMatch: the send file exists already');
-        }
         $data->store($path);
 
         $this->nt->sendSendUpdate(UpdateType::SyncSendCreate, $send, $send->updateUsersRevision(), $headers->device);
@@ -306,15 +307,10 @@ final readonly class SendsController
     {
         $sendId = Uuid::parameter($request, $sendId);
         $data = SendData::fromFields(Body::json($request));
-        $this->enforceDisableSendPolicy($headers);
-        $this->enforceDisableHideEmailPolicy($data, $headers);
+        $this->checkMailForEmails($data);
 
         $send = Send::findByUuidAndUser($sendId, $headers->user->uuid)
-            ?? throw ApiError::message('Send not found', logMessage: 'Send send_id is invalid or does not belong to user');
-
-        if ($data->emails !== null) {
-            throw ApiError::message('Sends with email verification is not supported');
-        }
+            ?? throw ApiError::message(self::NOT_FOUND, 404, 'Send send_id is invalid or does not belong to user');
 
         $this->updateSendFromData($send, $data, $headers);
 
@@ -327,7 +323,7 @@ final readonly class SendsController
     public function deleteSend(Headers $headers, Request $request, string $sendId): EmptyResponse
     {
         $send = Send::findByUuidAndUser(Uuid::parameter($request, $sendId), $headers->user->uuid)
-            ?? throw ApiError::message('Send not found', logMessage: 'Invalid send uuid, or does not belong to user');
+            ?? throw ApiError::message(self::NOT_FOUND, 404, 'Invalid send uuid, or does not belong to user');
 
         $send->deleteSend();
         $this->nt->sendSendUpdate(UpdateType::SyncSendDelete, $send, $send->updateUsersRevision(), $headers->device);
@@ -341,12 +337,14 @@ final readonly class SendsController
     public function putRemovePassword(Headers $headers, Request $request, string $sendId): Response
     {
         $sendId = Uuid::parameter($request, $sendId);
-        $this->enforceDisableSendPolicy($headers);
 
         $send = Send::findByUuidAndUser($sendId, $headers->user->uuid)
-            ?? throw ApiError::message('Send not found', logMessage: 'Invalid send uuid, or does not belong to user');
+            ?? throw ApiError::message(self::NOT_FOUND, 404, 'Invalid send uuid, or does not belong to user');
 
         $send->setPassword(null);
+        $send->emails = null;
+        $send->auth_type = Send::AUTH_NONE;
+        $this->enforceSendPolicy($send, $headers);
         $send->save();
         $this->nt->sendSendUpdate(UpdateType::SyncSendUpdate, $send, $send->updateUsersRevision(), $headers->device);
 
@@ -360,25 +358,19 @@ final readonly class SendsController
      */
     private function createSend(SendData $data, string $userUuid): Send
     {
-        $value = match ($data->type) {
-            Send::TYPE_TEXT => $data->text,
-            Send::TYPE_FILE => $data->file,
-            default => throw ApiError::message('Invalid Send type'),
-        };
+        $value = $data->type === Send::TYPE_TEXT ? $data->text : $data->file;
         $stored = self::storedData($value) ?? throw ApiError::message('Send data not provided');
 
         self::checkDeletionDate($data);
-        if ($data->emails !== null) {
-            throw ApiError::message('Sends with email verification is not supported');
-        }
+        $this->checkMailForEmails($data);
 
-        $send = Send::new($data->type, $data->name, $stored, $data->key, $data->deletionDate);
-        $send->user_uuid = $userUuid;
+        $send = Send::new($userUuid, $data->type, $data->name, $stored, $data->key, $data->deletionDate, $data->authType);
+        $send->setEmails($data->emails);
         $send->notes = $data->notes;
         $send->max_access_count = $data->maxAccessCount === null ? null : NumberOrString::intoI32($data->maxAccessCount);
         $send->expiration_date = $data->expirationDate;
         $send->disabled = $data->disabled;
-        $send->hide_email = $data->hideEmail;
+        $send->hide_email = $data->hideEmail ?? false;
         $send->setPassword($data->password);
 
         return $send;
@@ -409,13 +401,21 @@ final readonly class SendsController
         $send->notes = $data->notes;
         $send->max_access_count = $data->maxAccessCount === null ? null : NumberOrString::intoI32($data->maxAccessCount);
         $send->expiration_date = $data->expirationDate;
-        $send->hide_email = $data->hideEmail;
+        $send->hide_email = $data->hideEmail ?? false;
         $send->disabled = $data->disabled;
-        // Only a given password changes it.
-        if ($data->password !== null) {
+
+        $send->auth_type = $data->authType;
+        $send->setEmails($data->authType === Send::AUTH_EMAIL ? $data->emails : null);
+        if ($data->authType !== Send::AUTH_PASSWORD) {
+            $send->setPassword(null);
+        } elseif ($data->password !== null) {
             $send->setPassword($data->password);
+        } elseif ($send->password_hash === null) {
+            // Without a stored or a new password, saving it would open the Send to everyone.
+            throw ApiError::message('A password is required');
         }
 
+        $this->enforceSendPolicy($send, $headers);
         $send->save();
         $this->nt->sendSendUpdate(UpdateType::SyncSendUpdate, $send, $send->updateUsersRevision(), $headers->device);
     }
@@ -466,26 +466,31 @@ final readonly class SendsController
     }
 
     /**
-     * Neither the Disable Send policy nor SENDS_ALLOWED=false allow creating
-     * or changing Sends; deleting them stays possible.
+     * Codes need a mail server.
      *
      * @throws ApiError
      */
-    private function enforceDisableSendPolicy(Headers $headers): void
+    private function checkMailForEmails(SendData $data): void
     {
-        if (! $this->config->bool('sends_allowed') || OrgPolicy::isApplicableToUser($headers->user->uuid, OrgPolicy::TYPE_DISABLE_SEND)) {
-            throw ApiError::message('Due to an Enterprise Policy, you are only able to delete an existing Send.');
+        if ($data->emails !== null && ! $this->config->mailEnabled()) {
+            throw ApiError::message('Email are disabled, cannot send verification code');
         }
     }
 
     /**
-     * The Send Options policy may forbid hiding the email address.
+     * Checks the Send as it would be saved. Neither the Disable Send policy
+     * nor SENDS_ALLOWED=false allow creating or changing Sends, and the Send
+     * Options policy may forbid hiding the email address; deleting a Send
+     * stays possible.
      *
      * @throws ApiError
      */
-    private function enforceDisableHideEmailPolicy(SendData $data, Headers $headers): void
+    private function enforceSendPolicy(Send $send, Headers $headers): void
     {
-        if ($data->hideEmail === true && OrgPolicy::isHideEmailDisabled($headers->user->uuid)) {
+        if (! $this->config->bool('sends_allowed') || OrgPolicy::isApplicableToUser($headers->user->uuid, OrgPolicy::TYPE_DISABLE_SEND)) {
+            throw ApiError::message('Due to an Enterprise Policy, you are only able to delete an existing Send.');
+        }
+        if ($send->hide_email && OrgPolicy::isHideEmailDisabled($headers->user->uuid)) {
             throw ApiError::message('Due to an Enterprise Policy, you are not allowed to hide your email address from recipients when creating or editing a Send.');
         }
     }

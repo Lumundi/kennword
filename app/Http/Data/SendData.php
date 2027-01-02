@@ -3,6 +3,7 @@
 namespace App\Http\Data;
 
 use App\Http\HttpStatus;
+use App\Models\Send;
 use App\Support\Dates;
 use App\Support\JsonValue;
 use DateTimeImmutable;
@@ -14,6 +15,7 @@ final readonly class SendData
 {
     public function __construct(
         public int $type,
+        public int $authType,
         public string $key,
         public ?string $password,
         public int|string|null $maxAccessCount,
@@ -38,7 +40,8 @@ final readonly class SendData
         $expiration = $fields->optionalString('expirationDate');
 
         return new self(
-            type: $fields->int('type'),
+            type: self::variant($fields, 'type', [Send::TYPE_TEXT, Send::TYPE_FILE]),
+            authType: self::variant($fields, 'authType', [Send::AUTH_EMAIL, Send::AUTH_PASSWORD, Send::AUTH_NONE]),
             key: $fields->string('key'),
             password: $fields->optionalString('password'),
             maxAccessCount: NumberOrString::optional($fields, 'maxAccessCount'),
@@ -54,6 +57,20 @@ final readonly class SendData
             fileLength: NumberOrString::optional($fields, 'fileLength'),
             id: $fields->optionalString('id'),
         );
+    }
+
+    /**
+     * An enum read by its number (Deserialize_repr), which fails the whole body when it is another one.
+     *
+     * @param  non-empty-list<int>  $values
+     *
+     * @throws HttpStatus
+     */
+    private static function variant(Fields $fields, string $name, array $values): int
+    {
+        $value = $fields->int($name);
+
+        return in_array($value, $values, true) ? $value : throw new HttpStatus(422, "Field `{$name}` is none of its values.");
     }
 
     /**

@@ -10,6 +10,7 @@ use App\Models\Cipher;
 use App\Models\EmergencyAccess;
 use App\Models\Event;
 use App\Models\Send;
+use App\Models\SendOtp;
 use App\Models\SsoAuth;
 use App\Models\TwoFactorDuoContext;
 use App\Models\TwoFactorIncomplete;
@@ -17,6 +18,7 @@ use App\Models\User;
 use App\Support\Dates;
 use App\Support\Random;
 use DateTimeImmutable;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Attributes\Parity;
@@ -284,6 +286,35 @@ class ScheduledJobsTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[Parity('job:purge_sends_otp')]
+    #[Parity('table:sends_otp')]
+    public function test_purge_sends_otp(string $driver): void
+    {
+        $this->useDatabase($driver);
+        $user = User::new('sends-otp@example.com');
+        $user->save();
+        $send = $this->send($user, Send::TYPE_TEXT, '+1 day');
+        $expired = SendOtp::new($send->uuid, 'Expired@example.com', '123456');
+        $expired->expiration_date = Dates::now()->modify('-1 second');
+        $expired->store();
+        SendOtp::new($send->uuid, 'valid@example.com', '123456')->store();
+
+        $this->runJob('purge_sends_otp');
+
+        $this->assertNull(SendOtp::findBySendAndEmail($send->uuid, 'expired@example.com'));
+        $this->assertNotNull(SendOtp::findBySendAndEmail($send->uuid, 'valid@example.com'));
+
+        // A new code replaces the old one, and the codes go with their Send.
+        SendOtp::new($send->uuid, 'valid@example.com', '654321')->store();
+        $this->assertSame('654321', SendOtp::findBySendAndEmail($send->uuid, 'valid@example.com')->code ?? null);
+        if ($driver === 'sqlite') {
+            DB::statement('PRAGMA foreign_keys = ON');
+        }
+        $send->deleteSend();
+        $this->assertSame(0, SendOtp::query()->count());
+    }
+
+    #[DataProvider('drivers')]
     #[Parity('job:purge_incomplete_sso_auth')]
     public function test_purge_incomplete_sso_auth(string $driver): void
     {
@@ -339,8 +370,7 @@ class ScheduledJobsTest extends TestCase
 
     private function send(User $user, int $type, string $deletion): Send
     {
-        $send = Send::new($type, 'name', '{}', 'key', Dates::now()->modify($deletion));
-        $send->user_uuid = $user->uuid;
+        $send = Send::new($user->uuid, $type, 'name', '{}', 'key', Dates::now()->modify($deletion));
         $send->save();
 
         return $send;

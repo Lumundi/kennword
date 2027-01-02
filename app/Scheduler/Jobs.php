@@ -11,6 +11,7 @@ use App\Models\DeviceType;
 use App\Models\EmergencyAccess;
 use App\Models\Event;
 use App\Models\Send;
+use App\Models\SendOtp;
 use App\Models\SsoAuth;
 use App\Models\TwoFactorDuoContext;
 use App\Models\TwoFactorIncomplete;
@@ -39,6 +40,7 @@ final class Jobs
         'duo_context_purge' => 'duo_context_purge_schedule',
         'event_cleanup' => 'event_cleanup_schedule',
         'purge_incomplete_sso_auth' => 'purge_incomplete_sso_auth',
+        'purge_sends_otp' => 'purge_sends_otp',
     ];
 
     /**
@@ -65,6 +67,7 @@ final class Jobs
             'duo_context_purge' => self::purgeDuoContexts(),
             'event_cleanup' => self::eventCleanupJob(),
             'purge_incomplete_sso_auth' => self::purgeIncompleteSsoAuth(),
+            'purge_sends_otp' => self::purgeSendsOtp(),
             default => throw new InvalidArgumentException("Unknown job {$name}"),
         };
     }
@@ -269,6 +272,18 @@ final class Jobs
     {
         try {
             SsoAuth::deleteExpired();
+        } catch (ApiError $error) {
+            logger()->error($error->getMessage());
+        }
+    }
+
+    /**
+     * SendOTP::delete_expired (src/db/models/send.rs)
+     */
+    public static function purgeSendsOtp(): void
+    {
+        try {
+            SendOtp::deleteExpired();
         } catch (ApiError $error) {
             logger()->error($error->getMessage());
         }
