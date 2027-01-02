@@ -12,6 +12,7 @@ use App\Support\Random;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\HttpFoundation\Response;
+use Tests\Attributes\Parity;
 use Tests\Concerns\UsesVaultwardenDatabase;
 use Tests\Support\SoftwareAuthenticator;
 use Tests\TestCase;
@@ -155,6 +156,66 @@ class WebauthnTest extends TestCase
         $stored = $this->stored();
         $this->assertSame([true, true, 1], [data_get($stored, '0.credential.cred.backup_eligible'), data_get($stored, '0.credential.cred.backup_state'),
             data_get($stored, '0.credential.cred.counter')]);
+    }
+
+    #[Parity('config:WEBAUTHN_2FA_PREFER_USER_VERIFICATION')]
+    public function test_user_verification_can_be_preferred(): void
+    {
+        $this->signUp('sqlite');
+        $this->changeVaultwardenEnvironment(['WEBAUTHN_2FA_PREFER_USER_VERIFICATION' => 'true']);
+        $token = $this->postJson('/api/two-factor/get-webauthn', ['masterPasswordHash' => 'client-hash'], $this->session)->json('userVerificationToken');
+        $options = $this->challenge($token);
+        $this->assertSame('preferred', data_get($options, 'authenticatorSelection.userVerification'));
+        $this->assertStringContainsString('"policy":"preferred"', TwoFactor::findByUserAndType($this->user->uuid, TwoFactor::TYPE_WEBAUTHN_REGISTER_CHALLENGE)->data ?? '');
+
+        $pin = new SoftwareAuthenticator;
+        $pin->userVerification = true;
+        $this->postJson('/api/two-factor/webauthn', ['id' => 1, 'name' => 'With PIN', 'userVerificationToken' => $token, 'deviceResponse' => $pin->register($options)], $this->session)->assertStatus(200);
+        $token = $this->postJson('/api/two-factor/get-webauthn', ['masterPasswordHash' => 'client-hash'], $this->session)->json('userVerificationToken');
+        $plain = new SoftwareAuthenticator;
+        $this->postJson('/api/two-factor/webauthn', ['id' => 2, 'name' => 'Without', 'userVerificationToken' => $token, 'deviceResponse' => $plain->register($this->challenge($token))], $this->session)
+            ->assertStatus(200);
+
+        $request = fn (): array => $this->arrayOf($this->login()->json('TwoFactorProviders2.7'));
+        $this->assertSame('preferred', $request()['userVerification']);
+        $this->login(['two_factor_provider' => '7', 'two_factor_token' => $plain->assert($request())])->assertStatus(200);
+        $this->login(['two_factor_provider' => '7', 'two_factor_token' => $pin->assert($request())])->assertStatus(200);
+        // A key that asked for its PIN when it was registered has to go on doing so, also without the setting.
+        $pin->userVerification = false;
+        $this->login(['two_factor_provider' => '7', 'two_factor_token' => $pin->assert($request())])->assertStatus(400)->assertJsonPath('message', 'Webauthn');
+        $this->changeVaultwardenEnvironment(['WEBAUTHN_2FA_PREFER_USER_VERIFICATION' => 'false']);
+        $this->assertSame('discouraged', $request()['userVerification']);
+        $this->login(['two_factor_provider' => '7', 'two_factor_token' => $pin->assert($request())])->assertStatus(400);
+    }
+
+    /**
+     * Extensions show the vault's connector page in a frame, where browsers
+     * call the origin crossed. The origin itself is still checked.
+     */
+    public function test_assertions_from_a_frame_and_forms_of_the_answer(): void
+    {
+        $this->signUp('sqlite');
+        $key = new SoftwareAuthenticator;
+        $token = $this->postJson('/api/two-factor/get-webauthn', ['masterPasswordHash' => 'client-hash'], $this->session)->json('userVerificationToken');
+        $this->postJson('/api/two-factor/webauthn', ['id' => 1, 'name' => 'Key', 'userVerificationToken' => $token,
+            'deviceResponse' => $key->register($this->challenge($token), crossOrigin: true)], $this->session)->assertStatus(400)->assertJsonPath('message', 'Webauthn');
+        $this->postJson('/api/two-factor/webauthn', ['id' => 1, 'name' => 'Key', 'userVerificationToken' => $token,
+            'deviceResponse' => $key->register($this->challenge($token))], $this->session)->assertStatus(200);
+
+        $answer = function (callable $change, bool $crossOrigin = false) use ($key): TestResponse {
+            $assertion = json_decode($key->assert($this->arrayOf($this->login()->json('TwoFactorProviders2.7')), crossOrigin: $crossOrigin));
+            $this->assertInstanceOf(\stdClass::class, $assertion);
+            $change($assertion);
+
+            return $this->login(['two_factor_provider' => '7', 'two_factor_token' => (string) json_encode($assertion)]);
+        };
+        $answer(static fn () => null, crossOrigin: true)->assertStatus(200);
+        $answer(static function (\stdClass $assertion): void {
+            unset($assertion->extensions);
+        })->assertStatus(200);
+        $answer(static fn (\stdClass $assertion) => $assertion->extensions = null)->assertStatus(400)->assertJsonPath('message', 'Serde');
+        // Lists of bytes, which webauthn-rs took before 0.6.
+        $answer(static fn (\stdClass $assertion) => $assertion->rawId = array_map(ord(...), str_split($key->credentialId)))->assertStatus(400)->assertJsonPath('message', 'Serde');
     }
 
     public function test_old_data_is_migrated(): void

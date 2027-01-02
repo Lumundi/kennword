@@ -2,6 +2,8 @@
 
 namespace App\Auth\Webauthn;
 
+use App\Http\Json;
+use App\Support\JsonValue;
 use stdClass;
 
 /**
@@ -51,6 +53,21 @@ final class Credential
         return new self($credId, $key, $counter, null, $userVerified, false, false, $policy,
             ['cred_protect' => 'NotRequested', 'hmac_create_secret' => 'NotRequested', 'appid' => 'NotRequested', 'cred_props' => 'NotRequested'],
             'None', 'None', 'none');
+    }
+
+    /**
+     * A webauthn-rs Passkey, as webauthn_credentials.credential holds it.
+     */
+    public static function fromPasskey(string $json): ?self
+    {
+        $passkey = JsonValue::decode($json)[1];
+
+        return $passkey instanceof stdClass ? self::fromJson($passkey->cred ?? null) : null;
+    }
+
+    public function toPasskey(): string
+    {
+        return Json::encode(['cred' => $this->toJson()]);
     }
 
     /**

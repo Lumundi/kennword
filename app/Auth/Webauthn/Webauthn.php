@@ -11,9 +11,10 @@ use InvalidArgumentException;
 use stdClass;
 
 /**
- * webauthn-rs 0.5.5 as Vaultwarden builds it: the relying party is DOMAIN's
+ * webauthn-rs 0.6.3 as Vaultwarden builds it: the relying party is DOMAIN's
  * host, its origin DOMAIN's origin, its name DOMAIN; ceremonies time out
- * after a minute; credentials use ES256 or RS256.
+ * after a minute; credentials use ES256 or RS256. Logging in with a passkey
+ * allows more origins (forPasskeyLogin()).
  *
  * Attestation statements are checked for the formats none, packed,
  * fido-u2f and apple. TPM and Android key attestation are not ported and
@@ -26,9 +27,34 @@ final readonly class Webauthn
 
     private const array ALGORITHMS = ['ES256', 'RS256'];
 
+    /**
+     * WEBAUTHN_ORIGINS: the official extensions in the Chrome Web Store (release and beta), the
+     * Edge Add-ons and the Opera add-ons, which log in with passkeys from an origin of their own.
+     */
+    private const array EXTENSION_ORIGINS = [
+        'chrome-extension://nngceckbapebfimnlniiiahkandclblb',
+        'chrome-extension://hccnnhgbibccigepcmlgppchkpfdophk',
+        'chrome-extension://jbkfoedolllekgbhcbcoahefnbanhhlh',
+        'chrome-extension://ccnckbpmaceehanjmeomladnmlffdjgn',
+    ];
+
+    /**
+     * @param  list<string>  $extraOrigins  Allowed besides DOMAIN's
+     */
     public function __construct(
         private Config $config,
+        private array $extraOrigins = [],
     ) {}
+
+    /**
+     * webauthn_login(): also for the extensions and PASSKEY_LOGIN_EXTRA_ORIGINS.
+     */
+    public static function forPasskeyLogin(Config $config): self
+    {
+        $configured = array_map(static fn (string $origin): string => rtrim(trim($origin), '/'), explode(',', $config->string('passkey_login_extra_origins')));
+
+        return new self($config, [...self::EXTENSION_ORIGINS, ...array_values(array_filter($configured, static fn (string $origin): bool => $origin !== ''))]);
+    }
 
     /**
      * start_passkey_registration: the options for the client and the state to keep.
@@ -85,6 +111,10 @@ final readonly class Webauthn
         $authData = AuthenticatorData::parse($authDataBytes->bytes, registration: true);
 
         $this->checkClientData($clientData, 'webauthn.create', $state->challenge);
+        // Only checked here, like webauthn-rs: the connector page answers logins from inside an extension's frame.
+        if ($clientData['crossOrigin'] === true) {
+            throw new WebauthnError('CredentialCrossOrigin');
+        }
         $clientDataHash = hash('sha256', $response['clientDataJson'], true);
         if ($authData->rpIdHash !== hash('sha256', $this->rpId(), true)) {
             throw new WebauthnError('InvalidRPIDHash');
@@ -164,10 +194,50 @@ final readonly class Webauthn
     }
 
     /**
+     * start_discoverable_authentication: for whichever passkey of this
+     * server the user picks, always with user verification.
+     *
+     * @return array{array<string, mixed>, CeremonyState}
+     */
+    public function startDiscoverableAuthentication(): array
+    {
+        [$options, $state] = $this->startPasskeyAuthentication([]);
+        $state->allowBackupEligibleUpgrade = false;
+
+        return [$options, $state];
+    }
+
+    /**
+     * identify_discoverable_authentication: the UUID of the user the
+     * authenticator names, null when it names none.
+     *
+     * @param  array{userHandle: ?string, ...}  $response
+     */
+    public static function identifyUser(array $response): ?string
+    {
+        return strlen((string) $response['userHandle']) === 16 ? Credential::formatUuid((string) $response['userHandle']) : null;
+    }
+
+    /**
+     * finish_discoverable_authentication_v2: the assertion must come from this credential.
+     *
+     * @param  array{rawId: string, authenticatorData: string, clientDataJson: string, signature: string, userHandle: ?string, appid: ?bool}  $response
+     * @return array{credId: string, userVerified: bool, backupEligible: bool, backupState: bool, counter: int}
+     *
+     * @throws WebauthnError
+     */
+    public function finishDiscoverableAuthentication(array $response, CeremonyState $state, Credential $credential): array
+    {
+        $state->credentials = [$credential];
+
+        return $this->finishPasskeyAuthentication($response, $state);
+    }
+
+    /**
      * finish_passkey_authentication: the signature of a known credential
      * over this challenge (authenticate_credential and verify_credential_internal).
      *
-     * @param  array{rawId: string, authenticatorData: string, clientDataJson: string, signature: string, appid: ?bool}  $response
+     * @param  array{rawId: string, authenticatorData: string, clientDataJson: string, signature: string, userHandle: ?string, appid: ?bool}  $response
      * @return array{credId: string, userVerified: bool, backupEligible: bool, backupState: bool, counter: int}
      *
      * @throws WebauthnError
@@ -267,7 +337,7 @@ final readonly class Webauthn
     private function clientData(string $json): array
     {
         $value = json_decode($json, false, 512, JSON_BIGINT_AS_STRING);
-        $challenge = $value instanceof stdClass ? Base64UrlSafe::decode($value->challenge ?? null) : null;
+        $challenge = $value instanceof stdClass ? Base64UrlSafe::decodeRequest($value->challenge ?? null) : null;
         $origin = $value instanceof stdClass ? ($value->origin ?? null) : null;
         $crossOrigin = $value instanceof stdClass ? ($value->crossOrigin ?? null) : null;
         $tokenBinding = $value instanceof stdClass ? ($value->tokenBinding ?? null) : null;
@@ -293,13 +363,9 @@ final readonly class Webauthn
         if (! hash_equals($challenge, $clientData['challenge'])) {
             throw new WebauthnError('MismatchedChallenge');
         }
-        // origins_match without subdomains or other ports: the same scheme, host and port.
-        $allowed = $this->config->string('domain_origin');
-        if (Url::origin($clientData['origin']) !== Url::origin($allowed) || Url::origin($allowed) === 'null') {
+        if (! array_any([$this->config->string('domain_origin'), ...$this->extraOrigins],
+            static fn (string $allowed): bool => Url::sameOrigin($clientData['origin'], $allowed))) {
             throw new WebauthnError('InvalidRPOrigin');
-        }
-        if ($clientData['crossOrigin'] === true) {
-            throw new WebauthnError('CredentialCrossOrigin');
         }
     }
 

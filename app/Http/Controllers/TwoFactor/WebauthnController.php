@@ -4,8 +4,8 @@ namespace App\Http\Controllers\TwoFactor;
 
 use App\Auth\Headers;
 use App\Auth\TwoFactorTokens;
-use App\Auth\Webauthn\Base64UrlSafe;
 use App\Auth\Webauthn\CeremonyState;
+use App\Auth\Webauthn\ClientResponses;
 use App\Auth\Webauthn\Credential;
 use App\Auth\Webauthn\Registrations;
 use App\Auth\Webauthn\U2fRegistration;
@@ -14,20 +14,17 @@ use App\Auth\Webauthn\WebauthnError;
 use App\Config\Config;
 use App\Http\ApiError;
 use App\Http\Data\Body;
-use App\Http\Data\Fields;
 use App\Http\Data\PasswordOrOtpData;
-use App\Http\HttpStatus;
 use App\Http\Json;
 use App\Models\Event;
 use App\Models\TwoFactor;
 use App\Support\JsonValue;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use stdClass;
 
 /**
  * src/api/core/two_factor/webauthn.rs: security keys as a second factor,
- * registered as passkeys but used without user verification. The method
+ * registered as passkeys but used without requiring user verification. The method
  * stores a list of WebauthnRegistration {id, name, migrated, credential},
  * where credential is a webauthn-rs Passkey.
  */
@@ -77,13 +74,13 @@ final readonly class WebauthnController
             throw $error->toApiError();
         }
 
-        // Used as a security key: no user verification and no extensions.
-        $state->policy = 'discouraged';
+        // Used as a security key: no user verification, unless preferred, and no extensions.
+        $state->policy = self::userVerificationPolicy($this->config);
         $state->extensions = [];
         TwoFactor::new($user->uuid, TwoFactor::TYPE_WEBAUTHN_REGISTER_CHALLENGE, Json::encode($state->toJson()))->save();
 
         unset($options['extensions']);
-        $options['authenticatorSelection'] = ['residentKey' => 'discouraged', 'requireResidentKey' => false, 'userVerification' => 'discouraged'];
+        $options['authenticatorSelection'] = ['residentKey' => 'discouraged', 'requireResidentKey' => false, 'userVerification' => $state->policy];
 
         return Json::response(Json::sorted(['options' => [...$options, 'status' => 'ok', 'errorMessage' => '']]));
     }
@@ -96,13 +93,7 @@ final readonly class WebauthnController
         $body = Body::json($request);
         $id = $body->int('id');
         $name = $body->string('name');
-        $device = $body->object('deviceResponse');
-        $device->string('id');
-        self::binary($device, 'rawId');
-        $response = $device->object('response');
-        $attestationObject = self::binary($response, 'AttestationObject', 'attestationObject');
-        $clientDataJson = self::binary($response, 'clientDataJson', 'clientDataJSON');
-        $device->string('type');
+        $response = ClientResponses::attestation($body->object('deviceResponse'));
         $token = $body->string('userVerificationToken');
         $user = $headers->user;
 
@@ -116,7 +107,7 @@ final readonly class WebauthnController
         $challenge->deleteTwoFactor();
 
         try {
-            $credential = $this->webauthn->finishPasskeyRegistration(['attestationObject' => $attestationObject, 'clientDataJson' => $clientDataJson], $state);
+            $credential = $this->webauthn->finishPasskeyRegistration($response, $state);
         } catch (WebauthnError $error) {
             throw $error->toApiError();
         }
@@ -164,16 +155,25 @@ final readonly class WebauthnController
         }
 
         [$options, $state] = app(Webauthn::class)->startPasskeyAuthentication($credentials);
+        $config = app(Config::class);
         // Only used for U2F compatibility.
-        $appid = app(Config::class)->string('domain').'/app-id.json';
-        $state->policy = 'discouraged';
+        $appid = $config->string('domain').'/app-id.json';
+        $state->policy = self::userVerificationPolicy($config);
         $state->appid = $appid;
-        $options['userVerification'] = 'discouraged';
+        $options['userVerification'] = $state->policy;
         $options['extensions'] = ['appid' => $appid];
 
         TwoFactor::new($userUuid, TwoFactor::TYPE_WEBAUTHN_LOGIN_CHALLENGE, Json::encode($state->toJson()))->save();
 
         return Json::sorted($options);
+    }
+
+    /**
+     * user_verification_policy: some security keys want to be asked for it.
+     */
+    private static function userVerificationPolicy(Config $config): string
+    {
+        return $config->bool('webauthn_2fa_prefer_user_verification') ? 'preferred' : 'discouraged';
     }
 
     /**
@@ -188,7 +188,7 @@ final readonly class WebauthnController
         $state = CeremonyState::fromJson('authentication', JsonValue::decode($challenge->data)[1]) ?? throw ApiError::message('Serde');
         $challenge->deleteTwoFactor();
 
-        $assertion = self::assertion($response) ?? throw ApiError::message('Serde');
+        $assertion = ClientResponses::assertion(JsonValue::decode($response)[1]) ?? throw ApiError::message('Serde');
         [, $registrations] = self::registrations($userUuid);
         $backupFlagsUpdated = self::checkAndUpdateBackupEligible($assertion, $registrations, $state);
 
@@ -301,50 +301,11 @@ final readonly class WebauthnController
     }
 
     /**
-     * Base64UrlSafeData in the body; anything else fails like serde (422).
-     *
-     * @throws HttpStatus
-     */
-    private static function binary(Fields $fields, string $name, string ...$aliases): string
-    {
-        return Base64UrlSafe::decode($fields->value($name, ...$aliases)) ?? throw new HttpStatus(422, "Field `{$name}` must be base64.");
-    }
-
-    /**
-     * PublicKeyCredentialCopy: the assertion the client sends as its 2FA token.
-     *
-     * @return array{rawId: string, authenticatorData: string, clientDataJson: string, signature: string, appid: ?bool}|null
-     */
-    private static function assertion(string $json): ?array
-    {
-        [$ok, $value] = JsonValue::decode($json);
-        $response = $ok && $value instanceof stdClass ? ($value->response ?? null) : null;
-        $extensions = $ok && $value instanceof stdClass ? ($value->extensions ?? null) : null;
-        if (! $value instanceof stdClass || ! $response instanceof stdClass || ! $extensions instanceof stdClass
-            || ! is_string($value->id ?? null) || ! is_string($value->type ?? null)
-            || (property_exists($response, 'clientDataJson') && property_exists($response, 'clientDataJSON'))) {
-            return null;
-        }
-        $appid = $extensions->appid ?? null;
-        $rawId = Base64UrlSafe::decode($value->rawId ?? null);
-        $authenticatorData = Base64UrlSafe::decode($response->authenticatorData ?? null);
-        $clientDataJson = Base64UrlSafe::decode($response->clientDataJson ?? $response->clientDataJSON ?? null);
-        $signature = Base64UrlSafe::decode($response->signature ?? null);
-        $userHandle = $response->userHandle ?? null;
-        if ($rawId === null || $authenticatorData === null || $clientDataJson === null || $signature === null
-            || ($userHandle !== null && Base64UrlSafe::decode($userHandle) === null) || ($appid !== null && ! is_bool($appid))) {
-            return null;
-        }
-
-        return ['rawId' => $rawId, 'authenticatorData' => $authenticatorData, 'clientDataJson' => $clientDataJson, 'signature' => $signature, 'appid' => $appid];
-    }
-
-    /**
      * check_and_update_backup_eligible: keys registered before webauthn-rs
      * knew the backup flags learn them at their next use, in the stored
      * registrations and in the waiting state alike.
      *
-     * @param  array{rawId: string, authenticatorData: string, clientDataJson: string, signature: string, appid: ?bool}  $assertion
+     * @param  array{rawId: string, authenticatorData: string, clientDataJson: string, signature: string, userHandle: ?string, appid: ?bool}  $assertion
      * @param  list<array{id: int, name: string, migrated: bool, credential: Credential}>  $registrations
      */
     private static function checkAndUpdateBackupEligible(array $assertion, array $registrations, CeremonyState $state): bool

@@ -43,6 +43,21 @@ final class Url
     }
 
     /**
+     * webauthn-rs' origins_match without subdomains and other ports: the same
+     * scheme, host and port. An opaque origin, like that of an extension or an
+     * app, only matches the identical URL.
+     */
+    public static function sameOrigin(string $url, string $other): bool
+    {
+        $origin = self::origin($url);
+        if ($origin !== 'null') {
+            return $origin !== '' && $origin === self::origin($other);
+        }
+
+        return self::origin($other) === 'null' && self::normalizeOpaque($url) === self::normalizeOpaque($other);
+    }
+
+    /**
      * The path without any trailing `/`, "" for an invalid URL (extract_url_path).
      */
     public static function pathWithoutTrailingSlash(string $url): string
@@ -58,6 +73,14 @@ final class Url
         $host = self::parse($url)['host'] ?? '';
 
         return $host === '' || str_starts_with($host, '[') || filter_var($host, FILTER_VALIDATE_IP) !== false ? null : $host;
+    }
+
+    private static function normalizeOpaque(string $url): string
+    {
+        $url = (string) preg_replace('/[\t\n\r]/', '', trim($url, "\x00..\x20"));
+        [$scheme, $rest] = array_pad(explode(':', $url, 2), 2, '');
+
+        return strtolower($scheme).":{$rest}";
     }
 
     /**

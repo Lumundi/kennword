@@ -46,4 +46,22 @@ class UrlTest extends TestCase
         $this->assertNull(Url::domain('http://[::1]'));
         $this->assertNull(Url::domain('invalid'));
     }
+
+    public function test_same_origin(): void
+    {
+        $same = [['https://a.example', 'https://a.example/'], ['https://A.example:443/path?x', 'https://a.example'], ['http://[::1]:8080', 'http://[::1]:8080'],
+            ['chrome-extension://abc', 'Chrome-Extension://abc'], ['android:apk-key-hash:a-B', 'android:apk-key-hash:a-B']];
+        foreach ($same as [$url, $other]) {
+            $this->assertTrue(Url::sameOrigin($url, $other), "{$url} {$other}");
+            $this->assertTrue(Url::sameOrigin($other, $url), "{$other} {$url}");
+        }
+        $different = [['https://a.example', 'http://a.example'], ['https://a.example', 'https://a.example:444'], ['https://sub.a.example', 'https://a.example'],
+            ['https://a.example.evil', 'https://a.example'], ['https://a.example@evil.example', 'https://a.example'], ['chrome-extension://abc', 'chrome-extension://abcd'],
+            ['chrome-extension://abc/', 'chrome-extension://abc'], ['moz-extension://abc', 'chrome-extension://abc'], ['android:apk-key-hash:a-b', 'android:apk-key-hash:a-B'],
+            ['https://a.example', 'chrome-extension://abc'], ['null', 'null'], ['', ''], ['nope', 'nope']];
+        foreach ($different as [$url, $other]) {
+            $this->assertFalse(Url::sameOrigin($url, $other), "{$url} {$other}");
+            $this->assertFalse(Url::sameOrigin($other, $url), "{$other} {$url}");
+        }
+    }
 }
