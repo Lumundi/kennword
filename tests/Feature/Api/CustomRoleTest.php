@@ -79,7 +79,8 @@ class CustomRoleTest extends TestCase
             ['GET', 'groups/{group}', []], ['GET', 'groups/{group}/details', []], ['GET', 'groups/{group}/users', []], ['POST', 'groups', $group],
             ['PUT', 'groups/{group}', $group], ['DELETE', 'groups', ['ids' => []]], ['DELETE', 'groups/{group}', []],
         ]];
-        yield 'access event logs' => [CustomPermission::AccessEventLogs, [['GET', "events?{$range}", []], ['GET', "users/{member}/events?{$range}", []]]];
+        yield 'access event logs' => [CustomPermission::AccessEventLogs, [['GET', "events?{$range}", []], ['GET', "users/{member}/events?{$range}", []],
+            ['GET', "sends/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/events?{$range}", []]]];
         yield 'access import/export' => [CustomPermission::AccessImportExport, [['GET', 'export', []]]];
         yield 'manage account recovery' => [CustomPermission::ManageResetPassword, [
             ['POST', 'keys', ['encryptedPrivateKey' => '2.k', 'publicKey' => 'p']], ['GET', 'users/{member}/reset-password-details', []],
