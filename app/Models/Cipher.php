@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Config\Config;
+use App\Database\Transaction;
 use App\Http\ApiError;
 use App\Http\Json;
 use App\Models\Casts\NaiveDateTime;
@@ -10,6 +11,7 @@ use App\Support\Dates;
 use App\Support\JsonValue;
 use App\Support\Random;
 use DateTimeImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\JoinClause;
@@ -112,13 +114,14 @@ final class Cipher extends Model
      * favorite, archive and access flags; an organization's view (as admins
      * list the organization's ciphers) leaves them out.
      *
-     * @param  array{folders?: array<string, string>, favorites?: list<string>, archives?: array<string, DateTimeImmutable>, members?: array<string, Membership>, collections?: array<string, list<string>>, userCollections?: array<string, CollectionUser>, groupCollections?: array<string, CollectionGroup>, groupFullAccessOrgs?: list<string>}|null  $sync
-     *                                                                                                                                                                                                                                                                                                                                                            Data gathered once for many ciphers, as in CipherSyncData
+     * @param  array{folders?: array<string, string>, favorites?: list<string>, archives?: array<string, DateTimeImmutable>, members?: array<string, Membership>, collections?: array<string, list<string>>, userCollections?: array<string, CollectionUser>, groupCollections?: array<string, CollectionGroup>, groupFullAccessOrgs?: list<string>, myItemsOnly?: array<string, true>}|null  $sync
+     *                                                                                                                                                                                                                                                                                                                                                                                               Data gathered once for many ciphers, as in CipherSyncData
+     * @param  CipherAccessScope  $scope  OrganizationAdmin for an administrative route, telling what the member may do with the cipher there
      * @return array<string, mixed>
      *
      * @throws ApiError
      */
-    public function toApi(string $host, string $userUuid, ?array $sync = null, bool $organizationView = false): array
+    public function toApi(string $host, string $userUuid, ?array $sync = null, bool $organizationView = false, CipherAccessScope $scope = CipherAccessScope::User): array
     {
         $key = self::TYPE_KEYS[$this->atype] ?? throw ApiError::message("Cipher {$this->uuid} has an invalid type {$this->atype}");
 
@@ -139,7 +142,12 @@ final class Cipher extends Model
             'attachments' => $attachments->isEmpty() ? null : $attachments->map(static fn (Attachment $attachment): array => $attachment->toApi($host))->all(),
             // UseTotp is on by default for organizations; together with premium it shows the TOTP counter.
             'organizationUseTotp' => true,
-            'collectionIds' => $sync === null ? $this->adminCollections($userUuid) : ($sync['collections'][$this->uuid] ?? []),
+            'collectionIds' => match (true) {
+                $sync !== null => $sync['collections'][$this->uuid] ?? [],
+                // As in the sync, the read-only ones as well.
+                $scope === CipherAccessScope::User => $this->accessibleCollections($userUuid),
+                default => $this->adminCollections($userUuid, $scope),
+            },
             'name' => $this->name,
             'notes' => $this->notes,
             // Like upstream, what is stored as NULL is sent as null, not [].
@@ -157,7 +165,7 @@ final class Cipher extends Model
         ];
 
         if (! $organizationView) {
-            [$readOnly, $hidePasswords] = $this->accessRestrictions($userUuid, $sync) ?? [true, true, false];
+            [$readOnly, $hidePasswords, $manage] = $this->accessRestrictions($userUuid, $scope, $sync) ?? [true, true, false];
             $archivedAt = $sync === null ? Archive::archivedAt($this->uuid, $userUuid) : ($sync['archives'][$this->uuid] ?? null);
 
             $json['folderId'] = $sync === null ? $this->folderUuid($userUuid) : ($sync['folders'][$this->uuid] ?? null);
@@ -167,7 +175,7 @@ final class Cipher extends Model
             $json['edit'] = ! $readOnly;
             $json['viewPassword'] = ! $hidePasswords;
             // The newer form, read by clients since v2025.6.0.
-            $json['permissions'] = ['delete' => ! $readOnly, 'restore' => ! $readOnly];
+            $json['permissions'] = ['delete' => ! $readOnly || $manage, 'restore' => ! $readOnly || $manage];
         }
         if ($ok && self::isBlobValue($typeData)) {
             // Sent as it is, with the structured fields null.
@@ -181,62 +189,93 @@ final class Cipher extends Model
     }
 
     /**
-     * Cipher::get_access_restrictions: (read only, hide passwords, manage), or
-     * null without access. Own ciphers and those of organizations where the
-     * user has full access, also through a group, have none. Per collection the
-     * user's own access wins over that of groups. Across several collections a
-     * flag holds only if all of them set it; manage if any does.
+     * Cipher::get_access_restrictions: [read only, hide passwords, manage], or
+     * null without access. Of several assignments that give access, the highest
+     * ranked one decides as a whole (AccessRank).
      *
-     * @param  array{members?: array<string, Membership>, collections?: array<string, list<string>>, userCollections?: array<string, CollectionUser>, groupCollections?: array<string, CollectionGroup>, groupFullAccessOrgs?: list<string>}|null  $sync
+     * @param  array{members?: array<string, Membership>, collections?: array<string, list<string>>, userCollections?: array<string, CollectionUser>, groupCollections?: array<string, CollectionGroup>, groupFullAccessOrgs?: list<string>, myItemsOnly?: array<string, true>}|null  $sync
      * @return array{bool, bool, bool}|null
      */
-    public function accessRestrictions(string $userUuid, ?array $sync = null): ?array
+    public function accessRestrictions(string $userUuid, CipherAccessScope $scope = CipherAccessScope::User, ?array $sync = null): ?array
     {
-        if ($this->user_uuid !== null && $this->user_uuid === $userUuid) {
-            return [false, false, true];
+        return AccessRank::highest($this->accessGrants($userUuid, $scope, $sync));
+    }
+
+    /**
+     * Cipher::get_access_grants: the assignments that give the user access to
+     * the cipher, per collection the user's own or else those of its groups;
+     * none without access. Own ciphers and those of organizations where the
+     * user has full access, also through a group, have no restrictions.
+     *
+     * @param  array{members?: array<string, Membership>, collections?: array<string, list<string>>, userCollections?: array<string, CollectionUser>, groupCollections?: array<string, CollectionGroup>, groupFullAccessOrgs?: list<string>, myItemsOnly?: array<string, true>}|null  $sync
+     * @return list<array{bool, bool, bool}>
+     */
+    private function accessGrants(string $userUuid, CipherAccessScope $scope, ?array $sync = null): array
+    {
+        if ($this->isOwnedByUser($userUuid)) {
+            return [[false, false, true]];
+        }
+        if ($this->organization_uuid === null) {
+            return [];
         }
 
-        if ($this->organization_uuid !== null) {
-            $member = $sync === null
-                ? Membership::findConfirmedByUserAndOrg($userUuid, $this->organization_uuid)
-                : ($sync['members'][$this->organization_uuid] ?? null);
-            if ($member?->hasFullAccess() === true) {
-                return [false, false, true];
-            }
-            if (Group::enabled() && ($sync === null
-                ? Group::isInFullAccessGroup($userUuid, $this->organization_uuid)
-                : in_array($this->organization_uuid, $sync['groupFullAccessOrgs'] ?? [], true))) {
-                return [false, false, true];
-            }
+        $member = $sync === null
+            ? Membership::findConfirmedByUserAndOrg($userUuid, $this->organization_uuid)
+            : ($sync['members'][$this->organization_uuid] ?? null);
+        // Accesses outlive a revoked membership, but count only with a confirmed one.
+        if ($member === null) {
+            return [];
+        }
+
+        // Access to the whole organization does not reach items that are only in a member's My Items. Like in
+        // Bitwarden, only the administrative routes open those, for members with authority over all ciphers.
+        $reachesAll = $scope->reachesAllCiphers($member);
+        if ($reachesAll && $scope === CipherAccessScope::OrganizationAdmin) {
+            return [[false, false, true]];
+        }
+        if (($reachesAll || $this->isInFullAccessGroup($userUuid, $this->organization_uuid, $sync)) && ! $this->isMyItemsOnly($sync)) {
+            return [[false, false, true]];
         }
 
         if ($sync === null) {
-            // Groups only count without any access of the user's own.
-            $rows = $this->userCollectionsAccessFlags($userUuid);
-            if ($rows === []) {
-                $rows = $this->groupCollectionsAccessFlags($userUuid);
-            }
-        } else {
-            $rows = [];
-            foreach ($sync['collections'][$this->uuid] ?? [] as $collectionUuid) {
-                $access = $sync['userCollections'][$collectionUuid] ?? $sync['groupCollections'][$collectionUuid] ?? null;
-                if ($access !== null) {
-                    $rows[] = [$access->readOnly, $access->hidePasswords, $access->manage];
-                }
-            }
-        }
-        if ($rows === []) {
-            return null;
+            return [...$this->userCollectionsAccessFlags($userUuid), ...$this->groupCollectionsAccessFlags($userUuid)];
         }
 
-        [$readOnly, $hidePasswords, $manage] = [true, true, false];
-        foreach ($rows as [$rowReadOnly, $rowHidePasswords, $rowManage]) {
-            $readOnly = $readOnly && $rowReadOnly;
-            $hidePasswords = $hidePasswords && $rowHidePasswords;
-            $manage = $manage || $rowManage;
+        $grants = [];
+        foreach ($sync['collections'][$this->uuid] ?? [] as $collectionUuid) {
+            $access = $sync['userCollections'][$collectionUuid] ?? $sync['groupCollections'][$collectionUuid] ?? null;
+            if ($access !== null) {
+                $grants[] = [$access->readOnly, $access->hidePasswords, $access->manage];
+            }
         }
 
-        return [$readOnly, $hidePasswords, $manage];
+        return $grants;
+    }
+
+    /**
+     * Whether the cipher is the user's own, not an organization's.
+     */
+    public function isOwnedByUser(string $userUuid): bool
+    {
+        return $this->user_uuid !== null && $this->user_uuid === $userUuid;
+    }
+
+    /**
+     * @param  array{groupFullAccessOrgs?: list<string>}|null  $sync
+     */
+    private function isInFullAccessGroup(string $userUuid, string $orgUuid, ?array $sync): bool
+    {
+        return Group::enabled() && ($sync === null
+            ? Group::isInFullAccessGroup($userUuid, $orgUuid)
+            : in_array($orgUuid, $sync['groupFullAccessOrgs'] ?? [], true));
+    }
+
+    /**
+     * @param  array{myItemsOnly?: array<string, true>}|null  $sync
+     */
+    private function isMyItemsOnly(?array $sync): bool
+    {
+        return isset($sync['myItemsOnly']) ? isset($sync['myItemsOnly'][$this->uuid]) : CollectionCipher::findMyItemsOwnersIfOnly($this->uuid) !== null;
     }
 
     /**
@@ -267,7 +306,8 @@ final class Cipher extends Model
 
     /**
      * The flags of the collections of the cipher the user's groups reach,
-     * through a confirmed membership only, as revoked members stay in groups.
+     * without those the user has an own access to, and through a confirmed
+     * membership only, as revoked members stay in groups.
      *
      * @return list<array{bool, bool, bool}>
      */
@@ -286,6 +326,11 @@ final class Cipher extends Model
                 $join->on('groups.uuid', '=', 'collections_groups.groups_uuid')
                     ->on('groups.organizations_uuid', '=', 'users_organizations.org_uuid');
             })
+            ->leftJoin('users_collections', function (JoinClause $join): void {
+                $join->on('users_collections.collection_uuid', '=', 'ciphers_collections.collection_uuid')
+                    ->on('users_collections.user_uuid', '=', 'users_organizations.user_uuid');
+            })
+            ->whereNull('users_collections.user_uuid')
             ->where('ciphers.uuid', $this->uuid)
             ->where('users_organizations.user_uuid', $userUuid)
             ->where('users_organizations.status', Membership::STATUS_CONFIRMED)
@@ -313,12 +358,14 @@ final class Cipher extends Model
 
     /**
      * Cipher::get_admin_collections: the cipher's collections the user can
-     * write to, or all of them for owners, admins and members with access to all.
+     * write to, or all shared ones for owners, admins, members with access to
+     * all and, on the administrative routes, those who may edit any collection.
      *
      * @return list<string>
      */
-    public function adminCollections(string $userUuid): array
+    public function adminCollections(string $userUuid, CipherAccessScope $scope): array
     {
+        $editAny = $scope === CipherAccessScope::OrganizationAdmin && Membership::customRolesEnabled();
         $query = DB::table('ciphers_collections')
             ->join('collections', 'collections.uuid', '=', 'ciphers_collections.collection_uuid')
             ->join('users_organizations', function (JoinClause $join) use ($userUuid): void {
@@ -336,8 +383,15 @@ final class Cipher extends Model
             self::joinGroupAccess($query);
         }
         $ids = $query
-            ->where(static fn (QueryBuilder $query) => self::writableCollection($query->where('users_organizations.access_all', true), $userUuid, $groups)
-                ->orWhere('users_organizations.atype', '<=', Membership::TYPE_ADMIN))
+            ->where(static function (QueryBuilder $query) use ($userUuid, $groups, $editAny): void {
+                self::writableCollection($query, $userUuid, $groups);
+                $query->orWhere(static fn (QueryBuilder $query) => $query->whereIn('users_organizations.atype', Membership::ADMIN_TYPES)->whereNull('collections.default_user_uuid'));
+                if ($editAny) {
+                    $query->orWhere(static fn (QueryBuilder $query) => $query->where('users_organizations.atype', Membership::TYPE_CUSTOM)
+                        ->where('users_organizations.edit_any_collection', true)->whereNull('collections.default_user_uuid'));
+                }
+            })
+            ->distinct()
             ->pluck('ciphers_collections.collection_uuid');
 
         return array_values(array_filter($ids->all(), is_string(...)));
@@ -345,7 +399,7 @@ final class Cipher extends Model
 
     /**
      * Cipher::get_collections: the cipher's collections the user can write
-     * to, or all of them with access to all.
+     * to, or all shared ones with access to all.
      *
      * @return list<string>
      */
@@ -368,20 +422,35 @@ final class Cipher extends Model
             self::joinGroupAccess($query);
         }
         $ids = $query
-            ->where(static fn (QueryBuilder $query) => self::writableCollection($query->where('users_organizations.access_all', true), $userUuid, $groups))
+            ->where(static fn (QueryBuilder $query) => self::writableCollection($query, $userUuid, $groups))
+            ->distinct()
             ->pluck('ciphers_collections.collection_uuid');
 
         return array_values(array_filter($ids->all(), is_string(...)));
     }
 
     /**
-     * Cipher::get_collections_with_cipher_by_user: for a sync, the collections
-     * of every cipher the user reaches.
+     * Cipher::get_accessible_collections: the cipher's collections the user
+     * sees it in, whatever it may do there, as in its sync.
      *
+     * @return list<string>
+     */
+    public function accessibleCollections(string $userUuid): array
+    {
+        return self::collectionsWithCipherByUser($userUuid, $this->uuid)[$this->uuid] ?? [];
+    }
+
+    /**
+     * Cipher::get_collections_with_cipher_by_user: for a sync, the collections
+     * of every cipher the user reaches. Access to all and admin rights do not
+     * reach the My Items of others.
+     *
+     * @param  ?string  $cipherUuid  Only those of this cipher, when given
      * @return array<string, list<string>> Collection ids by cipher
      */
-    public static function collectionsWithCipherByUser(string $userUuid): array
+    public static function collectionsWithCipherByUser(string $userUuid, ?string $cipherUuid = null): array
     {
+        $groups = Group::enabled();
         $query = DB::table('ciphers_collections')
             ->join('collections', 'collections.uuid', '=', 'ciphers_collections.collection_uuid')
             ->join('users_organizations', function (JoinClause $join) use ($userUuid): void {
@@ -392,17 +461,48 @@ final class Cipher extends Model
                 $join->on('users_collections.collection_uuid', '=', 'ciphers_collections.collection_uuid')
                     ->where('users_collections.user_uuid', '=', $userUuid);
             });
-        // Upstream joins the groups here even when they are disabled.
-        $rows = self::joinGroupAccess($query)
-            ->where(static fn (QueryBuilder $query) => $query->where('users_collections.user_uuid', $userUuid)
-                ->orWhere('users_organizations.access_all', true)
-                ->orWhere('users_organizations.atype', '<=', Membership::TYPE_ADMIN)
-                ->orWhere('groups.access_all', true)
-                ->orWhereNotNull('collections_groups.collections_uuid'))
+        if ($groups) {
+            self::joinGroupAccess($query);
+        }
+
+        return self::collectionsByCipher($query
+            ->where(static function (QueryBuilder $query) use ($userUuid, $groups): void {
+                $query->where('users_collections.user_uuid', $userUuid)
+                    ->orWhere(static function (QueryBuilder $query) use ($groups): void {
+                        $query->whereNull('collections.default_user_uuid')->where(static function (QueryBuilder $query) use ($groups): void {
+                            $query->where('users_organizations.access_all', true)->orWhereIn('users_organizations.atype', Membership::ADMIN_TYPES);
+                            if ($groups) {
+                                $query->orWhere('groups.access_all', true);
+                            }
+                        });
+                    });
+                if ($groups) {
+                    $query->orWhereNotNull('collections_groups.collections_uuid');
+                }
+            })
             ->where('users_organizations.status', Membership::STATUS_CONFIRMED)
-            ->select('ciphers_collections.cipher_uuid', 'ciphers_collections.collection_uuid')
-            ->distinct()
-            ->get();
+            ->when($cipherUuid !== null, static fn (QueryBuilder $query) => $query->where('ciphers_collections.cipher_uuid', $cipherUuid)));
+    }
+
+    /**
+     * Cipher::get_collections_with_cipher_by_organization: every collection of
+     * every cipher, for the members who may see them all.
+     *
+     * @return array<string, list<string>> Collection ids by cipher
+     */
+    public static function collectionsWithCipherByOrganization(string $orgUuid): array
+    {
+        return self::collectionsByCipher(DB::table('ciphers_collections')
+            ->join('collections', 'collections.uuid', '=', 'ciphers_collections.collection_uuid')
+            ->where('collections.org_uuid', $orgUuid));
+    }
+
+    /**
+     * @return array<string, list<string>> Collection ids by cipher
+     */
+    private static function collectionsByCipher(QueryBuilder $query): array
+    {
+        $rows = $query->select('ciphers_collections.cipher_uuid', 'ciphers_collections.collection_uuid')->distinct()->get();
 
         $collections = [];
         foreach ($rows as $row) {
@@ -433,41 +533,66 @@ final class Cipher extends Model
     }
 
     /**
-     * Write access to the collection: the user's own, or with groups that of
-     * a group, or a group's access to all.
+     * Write access to the collection: with access to all, the user's own, or
+     * with groups a group's access to all, or that of a group where the user
+     * has no own one. Access to all does not reach the My Items of others.
      */
-    private static function writableCollection(QueryBuilder $query, string $userUuid, bool $groups): QueryBuilder
+    private static function writableCollection(QueryBuilder $query, string $userUuid, bool $groups): void
     {
-        $query->orWhere(static fn (QueryBuilder $query) => $query->where('users_collections.user_uuid', $userUuid)->where('users_collections.read_only', false));
+        $query->where(static fn (QueryBuilder $query) => $query->where('users_organizations.access_all', true)->whereNull('collections.default_user_uuid'))
+            ->orWhere(static fn (QueryBuilder $query) => $query->where('users_collections.user_uuid', $userUuid)->where('users_collections.read_only', false));
         if ($groups) {
-            $query->orWhere('groups.access_all', true)
-                ->orWhere(static fn (QueryBuilder $query) => $query->whereNotNull('collections_groups.collections_uuid')->where('collections_groups.read_only', false));
+            $query->orWhere(static fn (QueryBuilder $query) => $query->where('groups.access_all', true)->whereNull('collections.default_user_uuid'))
+                ->orWhere(static fn (QueryBuilder $query) => $query->whereNotNull('collections_groups.collections_uuid')->where('collections_groups.read_only', false)
+                    ->whereNull('users_collections.user_uuid'));
         }
-
-        return $query;
     }
 
-    public function isAccessibleToUser(string $userUuid): bool
+    public function isAccessibleToUser(string $userUuid, CipherAccessScope $scope = CipherAccessScope::User): bool
     {
-        return $this->accessRestrictions($userUuid) !== null;
+        return $this->accessGrants($userUuid, $scope) !== [];
     }
 
-    public function isWriteAccessibleToUser(string $userUuid): bool
+    /**
+     * Whether the user may edit the cipher: any assignment that writes
+     * counts, not only the highest ranked one. The manage option alone does
+     * not.
+     */
+    public function isWriteAccessibleToUser(string $userUuid, CipherAccessScope $scope = CipherAccessScope::User): bool
     {
-        $restrictions = $this->accessRestrictions($userUuid);
+        return self::anyWrites($this->accessGrants($userUuid, $scope));
+    }
+
+    /**
+     * Whether the user may delete or restore the cipher, as the clients are
+     * told: the highest ranked assignment edits or manages it.
+     */
+    public function isDeletableByUser(string $userUuid, CipherAccessScope $scope = CipherAccessScope::User): bool
+    {
+        $restrictions = $this->accessRestrictions($userUuid, $scope);
 
         return $restrictions !== null && (! $restrictions[0] || $restrictions[2]);
     }
 
     /**
-     * Whether the user may change the cipher's collections: write access with
-     * visible passwords, or manage, so that nobody escalates their rights.
+     * Whether the user may change the cipher's collections: one assignment
+     * writes, and the highest ranked one shows the passwords, so that nobody
+     * escalates their rights.
      */
-    public function isInEditableCollectionByUser(string $userUuid): bool
+    public function isInEditableCollectionByUser(string $userUuid, CipherAccessScope $scope = CipherAccessScope::User): bool
     {
-        $restrictions = $this->accessRestrictions($userUuid);
+        $grants = $this->accessGrants($userUuid, $scope);
+        $highest = AccessRank::highest($grants);
 
-        return $restrictions !== null && ((! $restrictions[0] && ! $restrictions[1]) || $restrictions[2]);
+        return $highest !== null && ! $highest[1] && self::anyWrites($grants);
+    }
+
+    /**
+     * @param  list<array{bool, bool, bool}>  $grants
+     */
+    private static function anyWrites(array $grants): bool
+    {
+        return array_any($grants, static fn (array $grant): bool => ! $grant[0]);
     }
 
     /**
@@ -540,6 +665,16 @@ final class Cipher extends Model
             return [];
         }
 
+        // What is only in My Items is in the vaults of their owners, not of those with access to all.
+        $owners = CollectionCipher::findMyItemsOwnersIfOnly($this->uuid);
+        if ($owners !== null) {
+            $orgUuid = $this->organization_uuid;
+            $owners = array_values(array_filter($owners, static fn (string $owner): bool => Membership::findConfirmedByUserAndOrg($owner, $orgUuid) !== null));
+            User::updateUuidRevisions($owners);
+
+            return $owners;
+        }
+
         // Everyone in the organization who reaches the cipher, with groups also through them.
         $members = Membership::findByCipherAndOrg($this->uuid, $this->organization_uuid);
         if (Group::enabled()) {
@@ -552,6 +687,49 @@ final class Cipher extends Model
         }
 
         return $users;
+    }
+
+    /**
+     * Cipher::purge_organization: every cipher of the organization, except
+     * those in a member's My Items, which only leave the shared collections.
+     *
+     * @throws ApiError
+     */
+    public static function purgeOrganization(string $orgUuid): void
+    {
+        Transaction::run(static function () use ($orgUuid): void {
+            $myItems = CollectionCipher::findMyItemsByOrg($orgUuid);
+            foreach (self::findByOrg($orgUuid) as $cipher) {
+                if (! isset($myItems[$cipher->uuid])) {
+                    $cipher->deleteCipher();
+                }
+            }
+
+            if ($myItems !== []) {
+                CollectionCipher::deleteAllSharedByOrganization($orgUuid);
+                User::updateUuidRevisions(array_values(Membership::findByOrg($orgUuid)->map(static fn (Membership $member): string => $member->user_uuid)->all()));
+            }
+        });
+    }
+
+    /**
+     * Cipher::find_assigned_to_member: the ciphers of the organization that
+     * the Admin Console lists for a member who may not edit them all: those
+     * of the member's own vault, and for one who may edit any collection
+     * those in no collection.
+     *
+     * @return array{list<self>, list<self>} Assigned and unassigned ones
+     */
+    public static function findAssignedToMember(Membership $member): array
+    {
+        $assigned = array_values(self::findByUserVisible($member->user_uuid)->filter(static fn (self $cipher): bool => $cipher->organization_uuid === $member->org_uuid)->all());
+        if (! $member->canEditAnyCollection()) {
+            return [$assigned, []];
+        }
+
+        $listed = self::collectionsWithCipherByOrganization($member->org_uuid) + array_fill_keys(array_map(static fn (self $cipher): string => $cipher->uuid, $assigned), []);
+
+        return [$assigned, array_values(self::findByOrg($member->org_uuid)->filter(static fn (self $cipher): bool => ! isset($listed[$cipher->uuid]))->all())];
     }
 
     /**
@@ -640,6 +818,7 @@ final class Cipher extends Model
         $query = self::query()
             ->select('ciphers.*')
             ->leftJoin('ciphers_collections', 'ciphers.uuid', '=', 'ciphers_collections.cipher_uuid')
+            ->leftJoin('collections', 'collections.uuid', '=', 'ciphers_collections.collection_uuid')
             ->leftJoin('users_organizations', function (JoinClause $join) use ($userUuid): void {
                 $join->on('ciphers.organization_uuid', '=', 'users_organizations.org_uuid')
                     ->where('users_organizations.user_uuid', '=', $userUuid)
@@ -656,14 +835,22 @@ final class Cipher extends Model
         }
         $query->where(static function ($query) use ($userUuid, $visibleOnly, $groups): void {
             $query->where('ciphers.user_uuid', $userUuid)
-                ->orWhere('users_organizations.access_all', true)
                 ->orWhere('users_collections.user_uuid', $userUuid);
             if ($groups) {
-                $query->orWhere('groups.access_all', true)->orWhereNotNull('collections_groups.collections_uuid');
+                $query->orWhereNotNull('collections_groups.collections_uuid');
             }
-            if (! $visibleOnly) {
-                $query->orWhere('users_organizations.atype', '<=', Membership::TYPE_ADMIN);
-            }
+            // Access to all does not reach what is only in the My Items of others.
+            $query->orWhere(static function (Builder $query) use ($visibleOnly, $groups): void {
+                $query->whereNull('collections.default_user_uuid')->where(static function (Builder $query) use ($visibleOnly, $groups): void {
+                    $query->where('users_organizations.access_all', true);
+                    if ($groups) {
+                        $query->orWhere('groups.access_all', true);
+                    }
+                    if (! $visibleOnly) {
+                        $query->orWhereIn('users_organizations.atype', Membership::ADMIN_TYPES);
+                    }
+                });
+            });
         });
         if ($uuids !== []) {
             $query->whereIn('ciphers.uuid', $uuids);

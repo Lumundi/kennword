@@ -61,7 +61,7 @@ class GroupTest extends TestCase
         $response->assertExactJson(['externalId' => null, 'id' => $created, 'name' => 'Readers', 'object' => 'group', 'organizationId' => $org]);
         $this->assertFalse(Group::findByUuidAndOrg($created, $org)?->access_all);
 
-        $this->postJson("/api/organizations/{$org}/groups", ['name' => 'X', 'accessAll' => null, 'collections' => [], 'users' => []], $this->owner)->assertStatus(422);
+        $this->postJson("/api/organizations/{$org}/groups", ['name' => 'X', 'accessAll' => 'yes', 'collections' => [], 'users' => []], $this->owner)->assertStatus(422);
         $this->postJson("/api/organizations/{$org}/groups", ['name' => 'X', 'collections' => [['id' => Random::uuid(), 'readOnly' => false, 'hidePasswords' => false, 'manage' => false]], 'users' => []], $this->owner)
             ->assertStatus(400)->assertJsonPath('message', 'Invalid collection');
         $this->postJson("/api/organizations/{$org}/groups", ['name' => 'X', 'collections' => [], 'users' => [Random::uuid()]], $this->owner)
@@ -86,6 +86,9 @@ class GroupTest extends TestCase
         $this->putJson("/api/organizations/{$org}/groups/{$created}", ['name' => 'Writers', 'accessAll' => true, 'externalId' => 'new', 'collections' => [], 'users' => []], $this->owner)
             ->assertStatus(200)->assertJsonPath('name', 'Writers')->assertJsonPath('externalId', null);
         $this->get("/api/organizations/{$org}/groups/{$created}/users", $this->owner)->assertExactJson([]);
+        // The access to all collections stays when the client does not send it.
+        $this->putJson("/api/organizations/{$org}/groups/{$created}", ['name' => 'Writers', 'collections' => [], 'users' => []], $this->owner)->assertStatus(200);
+        $this->assertTrue(Group::query()->where('uuid', $created)->value('access_all'));
         $this->assertSame(0, DB::table('collections_groups')->count());
 
         $this->postJson("/api/organizations/{$org}/groups", ['name' => 'Second', 'collections' => [], 'users' => [$memberId]], $this->owner)->assertStatus(200);
@@ -114,13 +117,13 @@ class GroupTest extends TestCase
         $group = $this->string($this->postJson("/api/organizations/{$org}/groups", ['name' => 'Readers',
             'collections' => [['id' => $collection, 'readOnly' => true, 'hidePasswords' => true, 'manage' => false]], 'users' => [$memberId]], $this->owner)->json('id'));
         $this->get("/api/ciphers/{$cipher}", $this->member)->assertStatus(200)
-            ->assertJsonPath('edit', false)->assertJsonPath('viewPassword', false)->assertJsonPath('collectionIds', []);
+            ->assertJsonPath('edit', false)->assertJsonPath('viewPassword', false)->assertJsonPath('collectionIds', [$collection]);
         $this->get("/api/ciphers/{$hidden}", $this->member)->assertStatus(400);
         $this->get('/api/collections', $this->member)->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $collection);
         $this->get('/api/sync?excludeDomains=true', $this->member)->assertJsonCount(1, 'ciphers')
             ->assertJsonPath('ciphers.0.edit', false)->assertJsonPath('collections.0.readOnly', true)->assertJsonPath('collections.0.hidePasswords', true);
 
-        // Write access through a group shows the collection among the cipher's.
+        // Write access through a group.
         $this->putJson("/api/organizations/{$org}/groups/{$group}", ['name' => 'Writers',
             'collections' => [['id' => $collection, 'readOnly' => false, 'hidePasswords' => false, 'manage' => false]], 'users' => [$memberId]], $this->owner)->assertStatus(200);
         $this->get("/api/ciphers/{$cipher}", $this->member)->assertJsonPath('edit', true)->assertJsonPath('collectionIds', [$collection]);
@@ -153,7 +156,7 @@ class GroupTest extends TestCase
         $this->postJson("/api/organizations/{$org}/groups", ['name' => 'Managers',
             'collections' => [['id' => $collection, 'readOnly' => false, 'hidePasswords' => false, 'manage' => true]], 'users' => [$memberId]], $this->owner)->assertStatus(200);
         $this->get("/api/organizations/{$org}/groups", $this->member)->assertStatus(200)->assertJsonPath('data.0.name', 'Managers');
-        $this->get("/api/organizations/{$org}/groups/details", $this->member)->assertStatus(404);
+        $this->get("/api/organizations/{$org}/groups/details", $this->member)->assertStatus(403)->assertJsonPath('message', "You don't have permission to call this endpoint");
         $this->get("/api/organizations/{$org}/collections/details", $this->member)->assertStatus(200)
             ->assertJsonPath('data.0.assigned', true)->assertJsonPath('data.0.manage', true);
     }

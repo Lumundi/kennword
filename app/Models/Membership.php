@@ -28,6 +28,16 @@ use Illuminate\Support\Facades\DB;
  * @property ?string $external_id
  * @property ?string $invited_by_email
  * @property ?string $v2_upgrade_token For the organization to get from the recovery key, which wraps the V1 user key, to the V2 one
+ * @property bool $manage_users
+ * @property bool $manage_groups
+ * @property bool $manage_policies
+ * @property bool $create_new_collections
+ * @property bool $edit_any_collection
+ * @property bool $delete_any_collection
+ * @property bool $access_event_logs
+ * @property bool $access_import_export
+ * @property bool $access_reports
+ * @property bool $manage_reset_password
  */
 final class Membership extends Model
 {
@@ -45,6 +55,9 @@ final class Membership extends Model
 
     public const int TYPE_USER = 2;
 
+    /**
+     * The legacy Manager role. The clients no longer know it and are shown a Custom role instead.
+     */
     public const int TYPE_MANAGER = 3;
 
     /**
@@ -53,14 +66,37 @@ final class Membership extends Model
     public const int MAX_V2_UPGRADES = 100;
 
     /**
+     * Only granted while EXPERIMENTAL_CUSTOM_ROLES is enabled.
+     */
+    public const int TYPE_CUSTOM = 4;
+
+    /**
+     * ORG_ADMIN_ATYPES: the roles with authority over the whole organization,
+     * for queries. `atype <= Admin` would match unknown values below, too.
+     */
+    public const array ADMIN_TYPES = [self::TYPE_OWNER, self::TYPE_ADMIN];
+
+    /**
      * Revoking lowers the status by this much, restoring raises it again.
      */
     private const int ACTIVATE_REVOKE_DIFF = 128;
 
     /**
-     * MembershipType's ordering by access: user < manager < admin < owner.
+     * The statuses of members who accepted their invitation, revoked ones included.
      */
-    private const array ACCESS_LEVEL = [self::TYPE_OWNER => 3, self::TYPE_ADMIN => 2, self::TYPE_USER => 0, self::TYPE_MANAGER => 1];
+    private const array ACCEPTED_INVITATION_STATUSES = [
+        self::STATUS_ACCEPTED,
+        self::STATUS_CONFIRMED,
+        self::STATUS_ACCEPTED - self::ACTIVATE_REVOKE_DIFF,
+        self::STATUS_CONFIRMED - self::ACTIVATE_REVOKE_DIFF,
+    ];
+
+    /**
+     * MembershipType::rank, the authority of the roles. A Custom member gets
+     * its authority from its permissions, never from its role, so the role
+     * itself is right above user and below manager.
+     */
+    private const array ACCESS_LEVEL = [self::TYPE_USER => 0, self::TYPE_CUSTOM => 1, self::TYPE_MANAGER => 2, self::TYPE_ADMIN => 3, self::TYPE_OWNER => 4];
 
     protected $table = 'users_organizations';
 
@@ -72,6 +108,7 @@ final class Membership extends Model
             'status' => 'integer',
             'atype' => 'integer',
             'access_all' => 'boolean',
+            ...array_fill_keys(array_column(CustomPermission::cases(), 'value'), 'boolean'),
         ];
     }
 
@@ -89,11 +126,20 @@ final class Membership extends Model
             'reset_password_key' => null,
             'external_id' => null,
             'v2_upgrade_token' => null,
+            ...array_fill_keys(array_column(CustomPermission::cases(), 'value'), false),
         ]);
     }
 
     /**
-     * MembershipType::from_str: a number or a name; the custom role (4) becomes a manager.
+     * custom_roles_enabled(): nothing is ever granted through a Custom role otherwise.
+     */
+    public static function customRolesEnabled(): bool
+    {
+        return app(Config::class)->bool('experimental_custom_roles');
+    }
+
+    /**
+     * MembershipType::from_str: a number or a name.
      */
     public static function typeFromString(string $type): ?int
     {
@@ -101,8 +147,31 @@ final class Membership extends Model
             '0', 'Owner' => self::TYPE_OWNER,
             '1', 'Admin' => self::TYPE_ADMIN,
             '2', 'User' => self::TYPE_USER,
-            '3', 'Manager', '4', 'Custom' => self::TYPE_MANAGER,
+            '3', 'Manager' => self::TYPE_MANAGER,
+            '4', 'Custom' => self::TYPE_CUSTOM,
             default => null,
+        };
+    }
+
+    /**
+     * MembershipType::requested: the role an invitation (without a current
+     * member) or edit by the clients asks for. They know no Manager and show
+     * one as a Custom member, so a requested Custom role is the Manager unless
+     * Custom roles are enabled, when $permissions are those requested with it.
+     * A Manager or Custom member keeps the role when the request repeats it,
+     * so that an unrelated edit never turns one into the other; a Manager only
+     * becomes a Custom member when the permissions it is shown with change.
+     *
+     * @param  list<CustomPermission>|null  $permissions  Null while Custom roles are disabled
+     */
+    public static function requestedType(int $requested, ?self $current, ?array $permissions): int
+    {
+        return match (true) {
+            $requested !== self::TYPE_CUSTOM => $requested,
+            $current?->atype === self::TYPE_CUSTOM => self::TYPE_CUSTOM,
+            $permissions === null => self::TYPE_MANAGER,
+            $current?->atype === self::TYPE_MANAGER => self::samePermissions($permissions, $current->legacyManagerPermissions()) ? self::TYPE_MANAGER : self::TYPE_CUSTOM,
+            default => self::TYPE_CUSTOM,
         };
     }
 
@@ -137,6 +206,202 @@ final class Membership extends Model
     }
 
     /**
+     * Whether the member may edit every collection and its items in the Admin
+     * Console: with full access, or a Custom member with Edit any collection.
+     * Unlike full access, the permission adds nothing to the member's vault.
+     */
+    public function canEditAnyCollection(): bool
+    {
+        return $this->hasFullAccess() || $this->hasCustomPermission(CustomPermission::EditAnyCollection);
+    }
+
+    /**
+     * Whether the member may see every collection and who has access to it.
+     * Deleting any collection needs that, but not the items in them.
+     */
+    public function canViewAllCollections(): bool
+    {
+        return $this->canEditAnyCollection() || $this->hasCustomPermission(CustomPermission::DeleteAnyCollection);
+    }
+
+    /**
+     * Whether the member may read the member and group assignments of every
+     * collection. Manage users allows that, but neither listing nor editing
+     * them all.
+     */
+    public function canViewAllCollectionAccessDetails(): bool
+    {
+        return $this->canViewAllCollections() || $this->hasCustomPermission(CustomPermission::ManageUsers);
+    }
+
+    /**
+     * Whether the member may list every collection, without who has access.
+     * Managing groups and import/export need the list, but allow neither
+     * editing a collection nor its items.
+     */
+    public function canListAllCollections(): bool
+    {
+        return $this->canViewAllCollections()
+            || $this->hasCustomPermission(CustomPermission::ManageGroups)
+            || $this->hasCustomPermission(CustomPermission::AccessImportExport);
+    }
+
+    /**
+     * Whether the member may list every cipher of the organization: who may
+     * edit any collection, and Custom members with Access import/export, as
+     * the export holds them all, or Access reports, as the reports read them
+     * all. It adds nothing to the member's vault.
+     */
+    public function canListAllCiphers(): bool
+    {
+        return $this->canEditAnyCollection()
+            || $this->hasCustomPermission(CustomPermission::AccessImportExport)
+            || $this->hasCustomPermission(CustomPermission::AccessReports);
+    }
+
+    /**
+     * Whether the member may act with the permission: only a Custom role
+     * grants one, only while Custom roles are enabled, and like any other
+     * authority only to a confirmed member.
+     */
+    public function hasCustomPermission(CustomPermission $permission): bool
+    {
+        return $this->status === self::STATUS_CONFIRMED && $this->grantsCustomPermission($permission);
+    }
+
+    /**
+     * Whether the member may act with every permission stored for the other.
+     */
+    public function hasCustomPermissionsOf(self $other): bool
+    {
+        return array_all(CustomPermission::cases(), fn (CustomPermission $permission): bool => ! $other->customPermission($permission) || $this->hasCustomPermission($permission));
+    }
+
+    private function grantsCustomPermission(CustomPermission $permission): bool
+    {
+        return $this->atype === self::TYPE_CUSTOM && $this->customPermission($permission) && self::customRolesEnabled();
+    }
+
+    private function customPermission(CustomPermission $permission): bool
+    {
+        return $this->getAttribute($permission->value) === true;
+    }
+
+    /**
+     * Membership::set_type: nothing the old role carried survives a change of
+     * the role, so that changing it back starts without permissions. A Custom
+     * role never has the access to all collections of the older roles.
+     */
+    public function setType(int $type): void
+    {
+        if ($this->atype !== $type) {
+            $this->setCustomPermissions([]);
+        }
+        if ($type === self::TYPE_CUSTOM) {
+            $this->access_all = false;
+        }
+        $this->atype = $type;
+    }
+
+    /**
+     * Membership::change_type: the access to all collections follows the new
+     * role. The caller logs the event and saves the member.
+     *
+     * @param  bool  $managesAllCollections  Whether a Manager gets access to all collections
+     * @param  list<CustomPermission>|null  $permissions  The new ones of a Custom member, null to keep them
+     *
+     * @throws ApiError
+     */
+    public function changeType(int $type, bool $managesAllCollections, ?array $permissions): void
+    {
+        if ($this->atype === self::TYPE_OWNER && $type !== self::TYPE_OWNER && $this->status === self::STATUS_CONFIRMED
+            && self::countConfirmedByOrgAndType($this->org_uuid, self::TYPE_OWNER) <= 1) {
+            throw ApiError::message("Can't change the type of the last owner");
+        }
+
+        $this->setType($type);
+        $this->access_all = self::typeAtLeast($type, self::TYPE_ADMIN) || ($type === self::TYPE_MANAGER && $managesAllCollections);
+        if ($permissions !== null && $type === self::TYPE_CUSTOM) {
+            $this->setCustomPermissions($permissions);
+        }
+
+        // After the change: owners and admins are exempt.
+        OrgPolicy::checkUserAllowed($this, 'modify');
+    }
+
+    /**
+     * Exactly these permissions.
+     *
+     * @param  list<CustomPermission>  $permissions
+     */
+    public function setCustomPermissions(array $permissions): void
+    {
+        foreach (CustomPermission::cases() as $permission) {
+            $this->setAttribute($permission->value, in_array($permission, $permissions, true));
+        }
+    }
+
+    /**
+     * Membership::custom_role_conversion_loss: why this Manager cannot become
+     * a Custom member with the permissions without losing what it may do now.
+     * A Custom role has no access to all collections, which also puts them all
+     * into the Manager's own vault, unless the permissions it is shown as are
+     * given up as well. And it only manages every collection with Edit any
+     * collection, not through a group with access to all.
+     *
+     * @param  list<CustomPermission>  $permissions
+     */
+    public function customRoleConversionLoss(array $permissions): ?string
+    {
+        if ($this->atype !== self::TYPE_MANAGER) {
+            return null;
+        }
+        if ($this->access_all && array_all($this->legacyManagerPermissions(), static fn (CustomPermission $permission): bool => in_array($permission, $permissions, true))) {
+            return "This Manager has access to all collections, which a Custom member can't have: the collections they aren't assigned to would "
+                .'disappear from their vault. Uncheck Manage all collections for them to give that access up, or keep the Manager role.';
+        }
+        if (! in_array(CustomPermission::EditAnyCollection, $permissions, true) && GroupUser::hasFullAccessByMember($this->org_uuid, $this->uuid)) {
+            return 'This Manager manages every collection through a group with access to all collections, which a Custom member only does with '
+                .'Edit any collection. Grant that permission, or remove them from the group first.';
+        }
+
+        return null;
+    }
+
+    /**
+     * What the "Manage all collections" a Manager is shown with stands for: its access to all.
+     *
+     * @return list<CustomPermission>
+     */
+    public function legacyManagerPermissions(): array
+    {
+        return $this->atype === self::TYPE_MANAGER && $this->access_all
+            ? [CustomPermission::CreateNewCollections, CustomPermission::EditAnyCollection, CustomPermission::DeleteAnyCollection]
+            : [];
+    }
+
+    /**
+     * The permissions the clients are shown, a Manager as a Custom member.
+     *
+     * @return list<CustomPermission>
+     */
+    public function shownCustomPermissions(): array
+    {
+        return $this->atype === self::TYPE_MANAGER
+            ? $this->legacyManagerPermissions()
+            : array_values(array_filter(CustomPermission::cases(), $this->grantsCustomPermission(...)));
+    }
+
+    /**
+     * @param  list<CustomPermission>  $one
+     * @param  list<CustomPermission>  $other
+     */
+    private static function samePermissions(array $one, array $other): bool
+    {
+        return array_all(CustomPermission::cases(), static fn (CustomPermission $permission): bool => in_array($permission, $one, true) === in_array($permission, $other, true));
+    }
+
+    /**
      * Whether the external id changed; no blank ones in the database.
      */
     public function setExternalId(?string $externalId): bool
@@ -151,11 +416,11 @@ final class Membership extends Model
     }
 
     /**
-     * The custom role is stored as a manager and shown as custom again.
+     * The clients are shown a manager as a custom member.
      */
     public function typeManagerAsCustom(): int
     {
-        return $this->atype === self::TYPE_MANAGER ? 4 : $this->atype;
+        return $this->atype === self::TYPE_MANAGER ? self::TYPE_CUSTOM : $this->atype;
     }
 
     /**
@@ -177,7 +442,7 @@ final class Membership extends Model
      */
     public function hasAcceptedInvitation(): bool
     {
-        return in_array($this->unrevokedStatus(), [self::STATUS_ACCEPTED, self::STATUS_CONFIRMED], true);
+        return in_array($this->status, self::ACCEPTED_INVITATION_STATUSES, true);
     }
 
     public function restore(): bool
@@ -200,9 +465,6 @@ final class Membership extends Model
     {
         $org = Organization::findByUuid($this->org_uuid) ?? throw new \LogicException("Organization {$this->org_uuid} of membership {$this->uuid} is missing");
         $config = app(Config::class);
-        $type = $this->typeManagerAsCustom();
-        // The three collection roles of a custom user stand for access to all.
-        $customAll = $type === 4 && $this->access_all;
 
         return Json::sorted([
             'id' => $this->org_uuid,
@@ -237,7 +499,7 @@ final class Membership extends Model
             'useRiskInsights' => false,
             'useDisableSMAdsForUsers' => true,
             'useInviteLinks' => false,
-            'useMyItems' => false,
+            'useMyItems' => true,
             'useOrganizationDomains' => false,
             'usePam' => false,
             'usePhishingBlocker' => false,
@@ -264,13 +526,13 @@ final class Membership extends Model
             'limitItemDeletion' => false,
             'allowAdminAccessToAllCollectionItems' => true,
             'userIsClaimedByOrganization' => false,
-            'permissions' => self::permissions($customAll),
+            'permissions' => $this->permissionsJson(),
             'maxStorageGb' => 32767,
             'userId' => $this->user_uuid,
             // Accepted members have no key yet.
             'key' => $this->akey === '' || $this->akey === null ? null : $this->akey,
             'status' => $this->status,
-            'type' => $type,
+            'type' => $this->typeManagerAsCustom(),
             'enabled' => true,
             'object' => 'profileOrganization',
         ]);
@@ -295,16 +557,20 @@ final class Membership extends Model
         // full access; those of groups come with the groups.
         $collections = [];
         if ($includeCollections && ! $fullAccessGroup && ! $this->access_all) {
+            // The member's My Items are no part of its collection access.
+            $myItems = OrgCollection::findDefaultByUserAndOrg($this->user_uuid, $this->org_uuid)?->uuid;
             foreach (CollectionUser::findByOrganizationAndUserUuid($this->org_uuid, $this->user_uuid) as $access) {
+                if ($access->collectionUuid === $myItems) {
+                    continue;
+                }
                 $collections[] = [
                     'hidePasswords' => $access->hidePasswords,
                     'id' => $access->collectionUuid,
-                    'manage' => $access->manage || ($this->atype === self::TYPE_MANAGER && ! $access->readOnly && ! $access->hidePasswords),
+                    'manage' => $access->manage,
                     'readOnly' => $access->readOnly,
                 ];
             }
         }
-        $type = $this->typeManagerAsCustom();
 
         return Json::sorted([
             'id' => $this->uuid,
@@ -316,12 +582,12 @@ final class Membership extends Model
             'groups' => $groups,
             'collections' => $collections,
             'status' => $this->displayStatus(),
-            'type' => $type,
+            'type' => $this->typeManagerAsCustom(),
             'twoFactorEnabled' => TwoFactor::findByUser($user->uuid)->isNotEmpty(),
             'resetPasswordEnrolled' => $this->reset_password_key !== null,
             'hasMasterPassword' => $user->password_hash !== '',
-            // Only a custom user with access to all gets permissions; clients assume false otherwise.
-            'permissions' => $type === 4 && $this->access_all ? self::permissions(true) : null,
+            // Only when there are any; clients assume false otherwise.
+            'permissions' => $this->shownCustomPermissions() === [] ? null : $this->permissionsJson(),
             'ssoBound' => false,
             'claimedByOrganization' => false,
             'usesKeyConnector' => false,
@@ -361,26 +627,19 @@ final class Membership extends Model
     }
 
     /**
-     * The custom permissions; the collection roles mirror access to all.
+     * Membership::custom_permissions_json
      *
      * @return array<string, bool>
      */
-    private static function permissions(bool $collections): array
+    private function permissionsJson(): array
     {
-        return [
-            'accessEventLogs' => false,
-            'accessImportExport' => false,
-            'accessReports' => false,
-            'createNewCollections' => $collections,
-            'deleteAnyCollection' => $collections,
-            'editAnyCollection' => $collections,
-            'manageGroups' => false,
-            'managePolicies' => false,
-            'manageResetPassword' => false,
-            'manageScim' => false,
-            'manageSso' => false,
-            'manageUsers' => false,
-        ];
+        $shown = $this->shownCustomPermissions();
+        $permissions = ['manageScim' => false, 'manageSso' => false];
+        foreach (CustomPermission::cases() as $permission) {
+            $permissions[$permission->jsonKey()] = in_array($permission, $shown, true);
+        }
+
+        return $permissions;
     }
 
     public function revoke(): bool
@@ -403,6 +662,11 @@ final class Membership extends Model
      */
     public function save(array $options = []): bool
     {
+        // It reaches every collection, which a Custom role only does through its permissions (setType).
+        if ($this->atype === self::TYPE_CUSTOM && $this->access_all) {
+            throw ApiError::message("A Custom role membership can't have access to all collections");
+        }
+
         User::updateUuidRevision($this->user_uuid);
         $this->upsertRow(['uuid'], 'Error adding user to organization');
 
@@ -410,20 +674,44 @@ final class Membership extends Model
     }
 
     /**
-     * With its collection accesses and group memberships.
+     * With its collection accesses and group memberships. The member's My
+     * Items stay in the organization as a shared collection named by the
+     * former member's email address, converted in the same transaction, so that
+     * a failure leaves both as they were.
      *
      * @throws ApiError
      */
     public function deleteMembership(): void
     {
         User::updateUuidRevision($this->user_uuid);
-        CollectionUser::deleteAllByUserAndOrg($this->user_uuid, $this->org_uuid);
-        GroupUser::deleteAllByMember($this->uuid);
 
         try {
-            self::query()->where('uuid', $this->uuid)->delete();
+            $converted = DB::transaction(function (): array {
+                DB::table('groups_users')->where('users_organizations_uuid', $this->uuid)->delete();
+                // Before the conversion: the lock of the row (on SQLite of the database) makes a concurrent
+                // OrgCollection::createDefaultUserCollections() finish first, so that its collection is found
+                // below, or wait and then find the member gone.
+                self::query()->where('uuid', $this->uuid)->delete();
+
+                $myItems = DB::table('collections')->where('org_uuid', $this->org_uuid)->where('default_user_uuid', $this->user_uuid);
+                $converted = (clone $myItems)->pluck('uuid')->all();
+                $myItems->update([
+                    'default_user_uuid' => null,
+                    'default_user_collection_email' => DB::table('users')->where('uuid', $this->user_uuid)->value('email'),
+                ]);
+                DB::table('users_collections')->where('user_uuid', $this->user_uuid)
+                    ->whereIn('collection_uuid', DB::table('collections')->select('uuid')->where('org_uuid', $this->org_uuid))
+                    ->delete();
+
+                return array_values(array_filter($converted, is_string(...)));
+            });
         } catch (QueryException) {
             throw ApiError::message('Error removing user from organization');
+        }
+
+        // Whoever reaches the former My Items now syncs them.
+        foreach ($converted as $collectionUuid) {
+            OrgCollection::findByUuid($collectionUuid)?->updateUsersRevision();
         }
     }
 
@@ -478,11 +766,11 @@ final class Membership extends Model
     }
 
     /**
-     * The membership that is not revoked with the strongest type: owners first.
+     * The membership that is not revoked with the lowest type: owners first.
      */
     public static function findMainUserOrg(string $userUuid): ?self
     {
-        return self::query()->where('user_uuid', $userUuid)->where('status', '!=', self::STATUS_REVOKED)->orderBy('atype')->first();
+        return self::query()->where('user_uuid', $userUuid)->where('status', '>=', self::STATUS_INVITED)->orderBy('atype')->first();
     }
 
     public static function findByUserAndOrg(string $userUuid, string $orgUuid): ?self
@@ -544,6 +832,17 @@ final class Membership extends Model
     }
 
     /**
+     * The user's accepted and confirmed memberships in other organizations,
+     * revoked ones included: what Bitwarden's single organization policy
+     * counts when it is enabled and when a member joins.
+     */
+    public static function countAcceptedConfirmedOrRevokedByUser(string $userUuid, string $excludedOrgUuid): int
+    {
+        return self::query()->where('user_uuid', $userUuid)->where('org_uuid', '!=', $excludedOrgUuid)
+            ->whereIn('status', self::ACCEPTED_INVITATION_STATUSES)->count();
+    }
+
+    /**
      * @return Collection<int, self>
      */
     public static function findByOrg(string $orgUuid): Collection
@@ -552,14 +851,17 @@ final class Membership extends Model
     }
 
     /**
-     * Confirmed owners and admins, and managers with access to all.
+     * Confirmed owners and admins, and managers with access to all. Not the
+     * Custom members with Edit any collection: the Admin Console sends this
+     * list back when a collection is saved, which would assign them to it for
+     * good, while the others are skipped for their access to all.
      *
      * @return Collection<int, self>
      */
     public static function findConfirmedAndManageAllByOrg(string $orgUuid): Collection
     {
         return self::query()->where('org_uuid', $orgUuid)->where('status', self::STATUS_CONFIRMED)
-            ->where(static fn ($query) => $query->whereIn('atype', [self::TYPE_OWNER, self::TYPE_ADMIN])
+            ->where(static fn ($query) => $query->whereIn('atype', self::ADMIN_TYPES)
                 ->orWhere(static fn ($query) => $query->where('atype', self::TYPE_MANAGER)->where('access_all', true)))
             ->get();
     }
@@ -638,7 +940,7 @@ final class Membership extends Model
     }
 
     /**
-     * Members with access to all, or to the collection itself.
+     * Confirmed members with access to all, or to the collection itself.
      *
      * @return Collection<int, self>
      */
@@ -648,6 +950,7 @@ final class Membership extends Model
             ->select('users_organizations.*')
             ->leftJoin('users_collections', 'users_collections.user_uuid', '=', 'users_organizations.user_uuid')
             ->where('users_organizations.org_uuid', $orgUuid)
+            ->where('users_organizations.status', self::STATUS_CONFIRMED)
             ->where(static fn ($query) => $query->where('users_organizations.access_all', true)->orWhere('users_collections.collection_uuid', $collectionUuid))
             ->get();
     }

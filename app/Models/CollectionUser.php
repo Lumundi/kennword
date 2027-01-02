@@ -32,9 +32,7 @@ final readonly class CollectionUser
      */
     public function toApiDetailsForMember(int $membershipType): array
     {
-        $manage = Membership::typeAtLeast($membershipType, Membership::TYPE_ADMIN)
-            || $this->manage
-            || ($membershipType === Membership::TYPE_MANAGER && ! $this->readOnly && ! $this->hidePasswords);
+        $manage = Membership::typeAtLeast($membershipType, Membership::TYPE_ADMIN) || $this->manage;
 
         return ['hidePasswords' => $this->hidePasswords, 'id' => $this->userUuid, 'manage' => $manage, 'readOnly' => $this->readOnly];
     }
@@ -164,16 +162,22 @@ final readonly class CollectionUser
     }
 
     /**
+     * CollectionUser::delete_all_but_my_items_by_user_and_org: in one
+     * statement, so that it also keeps My Items another request creates
+     * meanwhile.
+     *
      * @throws ApiError
      */
-    public static function deleteAllByUserAndOrg(string $userUuid, string $orgUuid): void
+    public static function deleteAllButMyItemsByUserAndOrg(string $userUuid, string $orgUuid): void
     {
-        foreach (self::findByOrganizationAndUserUuid($orgUuid, $userUuid) as $access) {
-            try {
-                DB::table(self::TABLE)->where('user_uuid', $userUuid)->where('collection_uuid', $access->collectionUuid)->delete();
-            } catch (QueryException) {
-                throw ApiError::message('Error removing user from collections');
-            }
+        User::updateUuidRevision($userUuid);
+        try {
+            DB::table(self::TABLE)->where('user_uuid', $userUuid)
+                ->whereIn('collection_uuid', DB::table('collections')->select('uuid')->where('org_uuid', $orgUuid)
+                    ->where(static fn (Builder $query) => $query->whereNull('default_user_uuid')->orWhere('default_user_uuid', '!=', $userUuid)))
+                ->delete();
+        } catch (QueryException) {
+            throw ApiError::message('Error removing user from collections');
         }
     }
 

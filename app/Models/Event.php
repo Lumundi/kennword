@@ -120,6 +120,8 @@ final class Event extends Model
 
     public const int ORGANIZATION_USER_LEFT = 1516;
 
+    public const int ORGANIZATION_USER_SELF_REVOKED = 1518;
+
     public const int ORGANIZATION_USER_ADMIN_RESET_TWO_FACTOR = 1519;
 
     public const int ORGANIZATION_USER_REVOKED_TWO_FACTOR_NON_COMPLIANCE = 1520;

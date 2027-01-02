@@ -441,6 +441,7 @@ final class User extends Model
         EmergencyAccess::deleteAllByUser($this->uuid);
         EmergencyAccess::deleteAllByGranteeEmail($this->email);
         Membership::deleteAllByUser($this->uuid);
+        OrgCollection::releaseAllByUser($this->uuid, $this->email);
         Cipher::deleteAllByUser($this->uuid);
         Favorite::deleteAllByUser($this->uuid);
         Folder::deleteAllByUser($this->uuid);

@@ -550,22 +550,21 @@ final readonly class AdminController
 
         $member = Membership::findByUserAndOrg($userUuid, $orgUuid) ?? throw ApiError::message("The specified user isn't member of the organization");
         $newType = Membership::typeFromString((string) $userType) ?? throw ApiError::message('Invalid type');
-
-        // Removing a confirmed owner needs another confirmed one.
-        if ($member->atype === Membership::TYPE_OWNER && $newType !== Membership::TYPE_OWNER
-            && $member->status === Membership::STATUS_CONFIRMED
-            && Membership::countConfirmedByOrgAndType($orgUuid, Membership::TYPE_OWNER) <= 1) {
-            throw ApiError::message("Can't change the type of the last owner");
+        // Unlike the clients, the panel tells the Custom and the Manager role apart. Unless Custom roles are enabled,
+        // a Custom role is a Manager here as well, but an existing Custom member stays one.
+        if ($newType === Membership::TYPE_CUSTOM && $member->atype !== Membership::TYPE_CUSTOM && ! Membership::customRolesEnabled()) {
+            $newType = Membership::TYPE_MANAGER;
         }
 
-        // Membership::change_type: the access to all
-        // collections follows the new role. The dialog only has the role, so
-        // a Manager keeps it, and only a Manager.
-        $managesAllCollections = $member->atype === Membership::TYPE_MANAGER && $member->access_all;
-        $member->access_all = Membership::typeAtLeast($newType, Membership::TYPE_ADMIN)
-            || ($newType === Membership::TYPE_MANAGER && $managesAllCollections);
-        $member->atype = $newType;
-        OrgPolicy::checkUserAllowed($member, 'modify');
+        // A Manager only becomes a Custom member if that changes nothing it may do: it would keep the permissions it
+        // is shown with, and the panel cannot give up its access to all collections.
+        $loss = $newType === Membership::TYPE_CUSTOM ? $member->customRoleConversionLoss($member->legacyManagerPermissions()) : null;
+        if ($loss !== null) {
+            throw ApiError::message($loss);
+        }
+
+        // The dialog only has the role, so a Manager keeps the access to all collections, and only a Manager.
+        $member->changeType($newType, $member->atype === Membership::TYPE_MANAGER && $member->access_all, null);
 
         Event::log(Event::ORGANIZATION_USER_UPDATED, $member->uuid, $orgUuid, self::ACTING_ADMIN_USER, self::DEVICE_TYPE, $token->ip);
         $member->save();

@@ -83,9 +83,10 @@ final readonly class CollectionGroup
     /**
      * The accesses of the groups of the user's confirmed memberships.
      *
+     * @param  ?string  $collectionUuid  Only those to this collection, when given
      * @return list<self>
      */
-    public static function findByUser(string $userUuid): array
+    public static function findByUser(string $userUuid, ?string $collectionUuid = null): array
     {
         return self::rows(DB::table(self::TABLE)
             ->join('groups_users', 'groups_users.groups_uuid', '=', 'collections_groups.groups_uuid')
@@ -100,6 +101,7 @@ final readonly class CollectionGroup
             })
             ->where('users_organizations.user_uuid', $userUuid)
             ->where('users_organizations.status', Membership::STATUS_CONFIRMED)
+            ->when($collectionUuid !== null, static fn (Builder $query) => $query->where('collections_groups.collections_uuid', $collectionUuid))
             ->select('collections_groups.*'));
     }
 

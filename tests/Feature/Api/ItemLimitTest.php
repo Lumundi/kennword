@@ -230,9 +230,9 @@ class ItemLimitTest extends TestCase
 
         foreach ([
             ['PUT', "/api/organizations/{$org}/users/{$member}", static fn (int $n): array => ['type' => 2, 'collections' => $access($collection, $n), 'groups' => []],
-                $collections, 'Collection not found in Organization'],
+                $collections, 'Invalid collection'],
             ['PUT', "/api/organizations/{$org}/users/{$member}", static fn (int $n): array => ['type' => 2, 'collections' => [], 'groups' => array_fill(0, $n, $group)],
-                $groups, 'Group not found in Organization'],
+                $groups, 'Invalid group'],
             ['PUT', "/api/organizations/{$org}/groups/{$group}", static fn (int $n): array => ['name' => '2.group', 'accessAll' => false, 'collections' => $access($collection, $n),
                 'users' => []], $collections, 'Invalid collection'],
             ['PUT', "/api/organizations/{$org}/groups/{$group}", static fn (int $n): array => ['name' => '2.group', 'accessAll' => false, 'collections' => [],
@@ -268,7 +268,6 @@ class ItemLimitTest extends TestCase
                 'ciphers' => array_map(fn (int $i): array => [...$this->cipher("2.item{$i}"), 'organizationId' => $org], $ciphers > 0 ? range(1, $ciphers) : []),
                 'collections' => array_map(static fn (int $i): array => ['name' => "2.collection{$i}"], $collections > 0 ? range(1, $collections) : []),
                 'collectionRelationships' => self::relations($relationships),
-                // Upstream reads no folders here.
                 'folders' => array_map(static fn (int $i): array => ['name' => "2.folder{$i}"], $folders > 0 ? range(1, $folders) : []),
                 'folderRelationships' => self::relations($folderRelationships),
             ], $this->auth);

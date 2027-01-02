@@ -2,11 +2,20 @@
 
 namespace App\Providers;
 
+use App\Auth\AccessEventLogsHeaders;
+use App\Auth\AccessImportExportHeaders;
 use App\Auth\AdminHeaders;
+use App\Auth\CollectionDeleteHeaders;
+use App\Auth\CollectionReadHeaders;
+use App\Auth\CollectionUsersReadHeaders;
 use App\Auth\Headers;
 use App\Auth\Jwt;
+use App\Auth\ManageGroupsHeaders;
+use App\Auth\ManagePoliciesHeaders;
+use App\Auth\ManageResetPasswordHeaders;
 use App\Auth\ManagerHeaders;
 use App\Auth\ManagerHeadersLoose;
+use App\Auth\ManageUsersHeaders;
 use App\Auth\OrgHeaders;
 use App\Auth\OrgMemberHeaders;
 use App\Auth\OwnerHeaders;
@@ -64,7 +73,12 @@ class AppServiceProvider extends ServiceProvider
             $this->app->make(Config::class),
             $this->app->make(Jwt::class),
         ));
-        foreach ([OrgHeaders::class, AdminHeaders::class, ManagerHeaders::class, ManagerHeadersLoose::class, OwnerHeaders::class, OrgMemberHeaders::class] as $guard) {
+        foreach ([
+            OrgHeaders::class, AdminHeaders::class, OwnerHeaders::class, OrgMemberHeaders::class, ManagerHeadersLoose::class,
+            ManageUsersHeaders::class, ManagePoliciesHeaders::class, ManageGroupsHeaders::class, AccessEventLogsHeaders::class,
+            AccessImportExportHeaders::class, ManageResetPasswordHeaders::class,
+            ManagerHeaders::class, CollectionReadHeaders::class, CollectionUsersReadHeaders::class, CollectionDeleteHeaders::class,
+        ] as $guard) {
             $this->app->bind($guard, fn (): OrgHeaders => $guard::fromRequest(
                 $this->app->make(Request::class),
                 $this->app->make(Config::class),

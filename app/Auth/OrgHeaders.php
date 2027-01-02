@@ -4,6 +4,7 @@ namespace App\Auth;
 
 use App\Config\Config;
 use App\Http\Data\Query;
+use App\Http\HttpStatus;
 use App\Http\Unauthorized;
 use App\Models\Device;
 use App\Models\Membership;
@@ -28,7 +29,7 @@ readonly class OrgHeaders
     ) {}
 
     /**
-     * @throws Unauthorized
+     * @throws HttpStatus|Unauthorized
      */
     public static function fromRequest(Request $request, Config $config, Jwt $jwt): static
     {
@@ -41,7 +42,7 @@ readonly class OrgHeaders
 
         $membership = Membership::findByUserAndOrg($headers->user->uuid, $orgId)
             ?? throw new Unauthorized("The current user isn't member of the organization");
-        if (! in_array($membership->atype, [Membership::TYPE_OWNER, Membership::TYPE_ADMIN, Membership::TYPE_USER, Membership::TYPE_MANAGER], true)) {
+        if (! in_array($membership->atype, [Membership::TYPE_OWNER, Membership::TYPE_ADMIN, Membership::TYPE_USER, Membership::TYPE_MANAGER, Membership::TYPE_CUSTOM], true)) {
             throw new Unauthorized('Unknown user type in the database');
         }
         if (! in_array($membership->status, [Membership::STATUS_INVITED, Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED], true)) {
@@ -57,7 +58,7 @@ readonly class OrgHeaders
     /**
      * The narrower guards' own conditions.
      *
-     * @throws Unauthorized
+     * @throws HttpStatus|Unauthorized
      */
     protected function check(Request $request): void {}
 

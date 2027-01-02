@@ -167,12 +167,12 @@ class OrganizationTest extends TestCase
         $this->get("/api/organizations/{$org}", $this->member)->assertStatus(401);
         $this->put("/api/organizations/{$org}/users/{$memberId}/revoke", [], $this->owner)->assertStatus(400)->assertJsonPath('message', 'User is already revoked');
         $this->putJson("/api/organizations/{$org}/users/restore", ['ids' => [$memberId, $newId]], $this->owner)
-            ->assertJsonPath('data.0.error', '')->assertJsonPath('data.1.error', '');
+            ->assertJsonPath('data.0.error', '')->assertJsonPath('data.1.error', 'User is already active');
         $this->get("/api/organizations/{$org}/users/{$memberId}", $this->owner)->assertJsonPath('status', 2);
 
         $ownerId = $this->string($byEmail['owner@example.com']['id']);
         $this->put("/api/organizations/{$org}/users/{$ownerId}/revoke", [], $this->owner)->assertStatus(400)->assertJsonPath('message', 'You cannot revoke yourself');
-        $this->delete("/api/organizations/{$org}/users/{$ownerId}", [], $this->owner)->assertStatus(400)->assertJsonPath('message', "Can't delete the last owner");
+        $this->delete("/api/organizations/{$org}/users/{$ownerId}", [], $this->owner)->assertStatus(400)->assertJsonPath('message', 'You cannot remove yourself');
 
         // Vaultwarden be5d3ad9 and 6ed6921c: the error's message per member, the details and the escaped id in the log.
         $log = Log::spy();
@@ -244,7 +244,7 @@ class OrganizationTest extends TestCase
             ->assertStatus(200)->assertJsonPath('organizationId', $org)->assertJsonPath('collectionIds', [$second])->json('id'));
         $this->assertNull(Cipher::findByUuid($cipher)?->user_uuid);
 
-        $this->get("/api/ciphers/{$cipher}", $this->member)->assertJsonPath('edit', false)->assertJsonPath('viewPassword', false)->assertJsonPath('collectionIds', []);
+        $this->get("/api/ciphers/{$cipher}", $this->member)->assertJsonPath('edit', false)->assertJsonPath('viewPassword', false)->assertJsonPath('collectionIds', [$second]);
         $this->get('/api/sync', $this->member)->assertJsonCount(1, 'ciphers')->assertJsonPath('ciphers.0.collectionIds', [$second])
             ->assertJsonPath('collections.0.readOnly', true)->assertJsonPath('collections.0.hidePasswords', true)
             ->assertJsonPath('profile.organizations.0.id', $org);
@@ -298,10 +298,10 @@ class OrganizationTest extends TestCase
 
         $takeOver = ['name' => '2.taken', 'groups' => [], 'users' => [['id' => $memberId, 'readOnly' => false, 'hidePasswords' => false, 'manage' => true]]];
         $this->putJson("/api/organizations/{$org}/collections/{$managed}", $takeOver, $this->member)->assertStatus(200);
-        $this->putJson("/api/organizations/{$org}/collections/{$victim}", $takeOver, $this->member)->assertStatus(401);
-        $this->putJson("/api/organizations/{$org}/collections%2F{$victim}?collectionId={$managed}", $takeOver, $this->member)->assertStatus(401);
-        $this->get("/api/organizations/{$org}/collections/{$victim}%2Fusers?collectionId={$managed}", $this->member)->assertStatus(401);
-        $this->deleteJson("/api/organizations/{$org}/collections%2F{$victim}?collectionId={$managed}", [], $this->member)->assertStatus(401);
+        $this->putJson("/api/organizations/{$org}/collections/{$victim}", $takeOver, $this->member)->assertStatus(404);
+        $this->putJson("/api/organizations/{$org}/collections%2F{$victim}?collectionId={$managed}", $takeOver, $this->member)->assertStatus(404);
+        $this->get("/api/organizations/{$org}/collections/{$victim}%2Fusers?collectionId={$managed}", $this->member)->assertStatus(404);
+        $this->deleteJson("/api/organizations/{$org}/collections%2F{$victim}?collectionId={$managed}", [], $this->member)->assertStatus(404);
 
         $this->assertSame('2.first', OrgCollection::query()->where('uuid', $victim)->value('name'));
         $this->assertFalse(OrgCollection::isCollManageableByUser($victim, $this->memberUser->uuid));

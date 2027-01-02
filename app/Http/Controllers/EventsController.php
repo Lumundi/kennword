@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers;
 
-use App\Auth\AdminHeaders;
+use App\Auth\AccessEventLogsHeaders;
 use App\Auth\Headers;
 use App\Config\Config;
 use App\Http\ApiError;
@@ -13,6 +13,8 @@ use App\Http\EmptyResponse;
 use App\Http\HttpStatus;
 use App\Http\Json;
 use App\Models\Cipher;
+use App\Models\CipherAccessScope;
+use App\Models\CustomPermission;
 use App\Models\Event;
 use App\Models\Membership;
 use App\Support\Dates;
@@ -36,7 +38,7 @@ final readonly class EventsController
     /**
      * GET /api/organizations/{org_id}/events?start=&end=&continuationToken=
      */
-    public function getOrgEvents(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function getOrgEvents(AccessEventLogsHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $range = self::eventRange($request);
@@ -53,7 +55,8 @@ final readonly class EventsController
     }
 
     /**
-     * GET /api/ciphers/{cipher_id}/events: for owners and admins of the cipher's organization.
+     * GET /api/ciphers/{cipher_id}/events: for owners and admins of the
+     * cipher's organization, and Custom members with Access event logs.
      */
     public function getCipherEvents(Headers $headers, Request $request, string $cipherId): Response
     {
@@ -75,7 +78,7 @@ final readonly class EventsController
     /**
      * GET /api/organizations/{org_id}/sends/{send_id}/events
      */
-    public function getSendEvents(AdminHeaders $headers, Request $request, string $orgId, string $sendId): Response
+    public function getSendEvents(AccessEventLogsHeaders $headers, Request $request, string $orgId, string $sendId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $sendId = Uuid::parameter($request, $sendId);
@@ -95,7 +98,7 @@ final readonly class EventsController
     /**
      * GET /api/organizations/{org_id}/users/{member_id}/events
      */
-    public function getUserEvents(AdminHeaders $headers, Request $request, string $orgId, string $memberId): Response
+    public function getUserEvents(AccessEventLogsHeaders $headers, Request $request, string $orgId, string $memberId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $memberId = Uuid::parameter($request, $memberId);
@@ -156,7 +159,9 @@ final readonly class EventsController
             } elseif (($type >= 1107 && $type <= 1114) || $type === 1117 || ($type >= 1119 && $type <= 1133)) {
                 // Cipher events of the client (viewed, copied, toggled, autofilled, HTTP auth) go to the cipher's organization.
                 $cipher = $event['cipherId'] === null ? null : Cipher::findByUuid($event['cipherId']);
-                if ($event['cipherId'] !== null && $cipher !== null && $cipher->isAccessibleToUser($user->uuid) && $cipher->organization_uuid !== null) {
+                if ($event['cipherId'] !== null && $cipher !== null && $cipher->organization_uuid !== null
+                    // From the user's vault, or a report in the Admin Console.
+                    && ($cipher->isAccessibleToUser($user->uuid) || $cipher->isAccessibleToUser($user->uuid, CipherAccessScope::OrganizationAdmin))) {
                     Event::logImpl($type, $event['cipherId'], $cipher->organization_uuid, $user->uuid, $headers->device->atype, $date, $headers->ip);
                 }
             }
@@ -202,11 +207,12 @@ final readonly class EventsController
     }
 
     /**
-     * Whether the confirmed member may read the event log: owners and admins.
+     * Whether the confirmed member may read the event log: owners, admins and
+     * Custom members with Access event logs.
      */
     private static function mayReadEvents(Membership $member): bool
     {
-        return $member->atLeast(Membership::TYPE_ADMIN);
+        return $member->atLeast(Membership::TYPE_ADMIN) || $member->hasCustomPermission(CustomPermission::AccessEventLogs);
     }
 
     /**

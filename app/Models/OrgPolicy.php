@@ -209,15 +209,27 @@ final class OrgPolicy extends Model
     }
 
     /**
-     * OrgPolicy::check_user_allowed: users and managers who take part may
-     * have to use two-factor login, and a single organization policy keeps
-     * them out of other organizations.
+     * OrgPolicy::check_user_allowed: the single organization policy of
+     * another organization binds its users and managers whatever their role
+     * here. Users and managers of this one may have to use two-factor login,
+     * and its own single organization policy keeps them out of others.
+     *
+     * @param  'join'|'confirm'|'restore'|'modify'  $action
      *
      * @throws ApiError
      */
     public static function checkUserAllowed(Membership $member, string $action): void
     {
-        if (! $member->typeBelow(Membership::TYPE_ADMIN) || $member->status <= Membership::STATUS_INVITED) {
+        // Revoked members and those who have not accepted yet are checked when they join.
+        if ($member->status <= Membership::STATUS_INVITED) {
+            return;
+        }
+
+        if (self::isApplicableToUser($member->user_uuid, self::TYPE_SINGLE_ORG, $member->org_uuid)) {
+            throw ApiError::message("Cannot {$action} because another organization policy forbids it (membership {$member->uuid})");
+        }
+
+        if (! $member->typeBelow(Membership::TYPE_ADMIN)) {
             return;
         }
 
@@ -229,14 +241,24 @@ final class OrgPolicy extends Model
             EmailController::findAndActivateEmail2fa($member->user_uuid);
         }
 
-        if (self::isApplicableToUser($member->user_uuid, self::TYPE_SINGLE_ORG, $member->org_uuid)) {
-            throw ApiError::message("Cannot {$action} because another organization policy forbids it (membership {$member->uuid})");
-        }
-
-        $singleOrg = self::findByOrgAndType($member->org_uuid, self::TYPE_SINGLE_ORG);
-        if ($singleOrg !== null && $singleOrg->enabled && Membership::countAcceptedAndConfirmedByUser($member->user_uuid, $member->org_uuid) > 0) {
+        // Like Bitwarden, joining, confirming and restoring count memberships revoked elsewhere too. Bitwarden does
+        // not check a modification at all, so that only counts the active ones.
+        $count = $action === 'modify' ? Membership::countAcceptedAndConfirmedByUser(...) : Membership::countAcceptedConfirmedOrRevokedByUser(...);
+        if (self::findByOrgAndType($member->org_uuid, self::TYPE_SINGLE_ORG)?->enabled === true && $count($member->user_uuid, $member->org_uuid) > 0) {
             throw ApiError::message("Cannot {$action} because the organization policy forbids being part of other organization (membership {$member->uuid})");
         }
+    }
+
+    /**
+     * OrgPolicy::is_personal_ownership_enforced_for: whether the personal
+     * ownership policy (Bitwarden's organization data ownership) of the
+     * member's organization applies to it: not to owners, admins and members
+     * who are not confirmed.
+     */
+    public static function isPersonalOwnershipEnforcedFor(Membership $member): bool
+    {
+        return $member->status === Membership::STATUS_CONFIRMED && $member->typeBelow(Membership::TYPE_ADMIN)
+            && self::findByOrgAndType($member->org_uuid, self::TYPE_PERSONAL_OWNERSHIP)?->enabled === true;
     }
 
     /**

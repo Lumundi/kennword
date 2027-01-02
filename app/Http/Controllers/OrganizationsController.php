@@ -2,17 +2,27 @@
 
 namespace App\Http\Controllers;
 
+use App\Auth\AccessImportExportHeaders;
 use App\Auth\AdminHeaders;
+use App\Auth\CollectionAction;
+use App\Auth\CollectionDeleteHeaders;
+use App\Auth\CollectionReadHeaders;
+use App\Auth\CollectionUsersReadHeaders;
 use App\Auth\Headers;
 use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
 use App\Auth\KeyRotation;
+use App\Auth\ManageGroupsHeaders;
+use App\Auth\ManagePoliciesHeaders;
+use App\Auth\ManageResetPasswordHeaders;
 use App\Auth\ManagerHeaders;
 use App\Auth\ManagerHeadersLoose;
+use App\Auth\ManageUsersHeaders;
 use App\Auth\OrgHeaders;
 use App\Auth\OrgMemberHeaders;
 use App\Auth\OwnerHeaders;
 use App\Config\Config;
+use App\Database\Transaction;
 use App\Http\ApiError;
 use App\Http\Controllers\TwoFactor\EmailController;
 use App\Http\Data\AuthenticationData;
@@ -22,6 +32,7 @@ use App\Http\Data\Fields;
 use App\Http\Data\KeyId;
 use App\Http\Data\NumberOrString;
 use App\Http\Data\PasswordOrOtpData;
+use App\Http\Data\PolicyData;
 use App\Http\Data\Query;
 use App\Http\Data\UnlockData;
 use App\Http\EmptyResponse;
@@ -29,9 +40,11 @@ use App\Http\HttpStatus;
 use App\Http\Json;
 use App\Mail\Mail;
 use App\Models\Cipher;
+use App\Models\CipherAccessScope;
 use App\Models\CollectionCipher;
 use App\Models\CollectionGroup;
 use App\Models\CollectionUser;
+use App\Models\CustomPermission;
 use App\Models\Device;
 use App\Models\Event;
 use App\Models\Group;
@@ -201,7 +214,7 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/keys: the organization's key pair, once.
      */
-    public function postOrgKeys(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function postOrgKeys(ManageResetPasswordHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
@@ -400,23 +413,31 @@ final readonly class OrganizationsController
     }
 
     /**
-     * GET /api/organizations/{org_id}/collections
+     * GET /api/organizations/{org_id}/collections: all for members who may
+     * list them, or else those a user or Custom member manages.
      */
     public function getOrgCollections(ManagerHeadersLoose $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
-        if (! $headers->membership->hasFullAccess()) {
+        $member = $headers->membership;
+        if ($member->canListAllCollections()) {
+            $collections = self::sharedCollections($orgId);
+        } elseif ($member->typeBelow(Membership::TYPE_MANAGER)) {
+            $manageable = OrgCollection::findExplicitlyManageableByUser($orgId, $member->user_uuid);
+            $collections = array_filter(self::sharedCollections($orgId), static fn (OrgCollection $collection): bool => in_array($collection->uuid, $manageable, true));
+        } else {
             throw ApiError::message('Resource not found.', 404, 'User does not have full access');
         }
-
-        $collections = OrgCollection::findByOrganization($orgId)->map(static fn (OrgCollection $collection): array => $collection->toApi())->all();
+        $collections = array_map(static fn (OrgCollection $collection): array => $collection->toApi(), $collections);
 
         return Json::response(Json::sorted(['data' => array_values($collections), 'object' => 'list', 'continuationToken' => null]));
     }
 
     /**
-     * GET /api/organizations/{org_id}/collections/details: the collections the
-     * user is assigned to (all of them with full access), with who may use them.
+     * GET /api/organizations/{org_id}/collections/details: with who may use
+     * them. Managers and above get the collections they are assigned to (all
+     * of them with full access), users and Custom members those they manage,
+     * or all if they may read who has access to them.
      */
     public function getOrgCollectionsDetails(ManagerHeadersLoose $headers, Request $request, string $orgId): Response
     {
@@ -433,12 +454,17 @@ final readonly class OrganizationsController
             'hidePasswords' => false, 'id' => $manager->uuid, 'manage' => true, 'readOnly' => false,
         ])->all());
 
+        $belowManager = $member->typeBelow(Membership::TYPE_MANAGER);
+        $manageable = $belowManager && ! $member->canViewAllCollectionAccessDetails() && ! $member->hasCustomPermission(CustomPermission::ManageGroups)
+            ? OrgCollection::findExplicitlyManageableByUser($orgId, $member->user_uuid) : null;
+
         $data = [];
-        foreach (OrgCollection::findByOrganization($orgId) as $collection) {
+        foreach (self::sharedCollections($orgId) as $collection) {
             $assigned = $fullAccess
                 || CollectionUser::hasAccessToCollectionByUser($collection->uuid, $member->user_uuid)
                 || ($groups && GroupUser::hasAccessToCollectionByMember($collection->uuid, $member->uuid));
-            if (! $assigned) {
+            $listed = $belowManager ? $manageable === null || in_array($collection->uuid, $manageable, true) : $assigned;
+            if (! $listed) {
                 continue;
             }
 
@@ -471,9 +497,13 @@ final readonly class OrganizationsController
         [$name, $groups, $users, $externalId] = self::fullCollectionData(Body::json($request));
         self::validateCollectionAccess($orgId, $groups, $users);
 
-        if ($headers->membership->atype === Membership::TYPE_MANAGER && ! $headers->membership->access_all) {
+        // Managing a collection is no permission to create one.
+        $member = $headers->membership;
+        if (($member->atype === Membership::TYPE_MANAGER && ! $member->access_all)
+            || ($member->typeBelow(Membership::TYPE_MANAGER) && ! $member->hasCustomPermission(CustomPermission::CreateNewCollections))) {
             throw ApiError::message("You don't have permission to create collections");
         }
+        $name ?? throw ApiError::message('The Name field is required.');
 
         $collection = OrgCollection::new($orgId, $name, $externalId);
         $collection->save();
@@ -484,8 +514,8 @@ final readonly class OrganizationsController
     }
 
     /**
-     * POST /api/organizations/{org_id}/collections/bulk-access: replaces who
-     * may use each of the collections.
+     * POST /api/organizations/{org_id}/collections/bulk-access: gives groups
+     * and members access to each of the collections.
      */
     public function postBulkAccessCollections(ManagerHeadersLoose $headers, Request $request, string $orgId): EmptyResponse
     {
@@ -498,19 +528,37 @@ final readonly class OrganizationsController
         ItemLimits::checkBulk(count($collectionIds), 'select', noun: 'collections');
 
         Organization::findByUuid($orgId) ?? throw ApiError::message("Can't find organization details");
+
+        // As in Bitwarden, missing, repeated and unmanageable collections are not found; invalid groups and members,
+        // checked after them, are a bad request. Nothing changes unless all of them are valid.
+        if ($collectionIds === [] || count(array_unique($collectionIds)) !== count($collectionIds)) {
+            throw ApiError::message('One or more collections not found.', 404);
+        }
+        $managesAccess = $headers->membership->hasCustomPermission(CustomPermission::ManageUsers)
+            && $headers->membership->hasCustomPermission(CustomPermission::ManageGroups);
+        $collections = [];
+        foreach ($collectionIds as $collectionId) {
+            $collection = OrgCollection::findByUuidAndOrg($collectionId, $orgId) ?? throw ApiError::message('One or more collections not found.', 404);
+            if (! $managesAccess && ! CollectionAction::Edit->allowedFor($headers->membership, $collection->uuid)) {
+                throw ApiError::message('Resource not found.', 404, "The current user isn't a manager for this collection");
+            }
+            if ($collection->isDefaultUserCollection()) {
+                throw ApiError::message('You cannot add access to collections with the type as DefaultUserCollection.');
+            }
+            $collections[] = $collection;
+        }
         self::validateGroups($orgId, $groups);
         self::checkListLength($users, static fn (): int => Membership::countByOrg($orgId), 'User is not part of organization', 'members');
+        foreach ($users as $user) {
+            Membership::findByUuidAndOrg($user['id'], $orgId) ?? throw ApiError::message('User is not part of organization');
+        }
 
-        foreach ($collectionIds as $collectionId) {
-            $collection = OrgCollection::findByUuidAndOrg($collectionId, $orgId) ?? throw ApiError::message('Collection not found');
-            if (! $collection->isManageableByUser($headers->membership->user_uuid)) {
-                throw ApiError::message('Collection not found', logMessage: "The current user isn't a manager for this collection");
-            }
+        foreach ($collections as $collection) {
             // Bumps the revision of everyone with access.
             $collection->save();
             self::logEvent(Event::COLLECTION_UPDATED, $collection->uuid, $orgId, $headers);
 
-            self::replaceCollectionAccess($orgId, $collectionId, $groups, $users);
+            self::saveCollectionAccess($orgId, $collection->uuid, $groups, $users);
         }
 
         return new EmptyResponse;
@@ -528,13 +576,24 @@ final readonly class OrganizationsController
 
         Organization::findByUuid($orgId) ?? throw ApiError::message("Can't find organization details");
         $collection = OrgCollection::findByUuidAndOrg($colId, $orgId) ?? throw ApiError::message('Collection not found');
+        if ($collection->isDefaultUserCollection()) {
+            throw ApiError::message('You cannot edit a collection with the type as DefaultUserCollection.');
+        }
 
-        $collection->name = $name;
+        // Former My Items are shown by the email address of their former owner; their name stays.
+        if ($collection->default_user_collection_email === null && $name !== null && trim($name) !== '') {
+            $collection->name = $name;
+        }
         $collection->external_id = $externalId === null || trim($externalId) === '' ? null : $externalId;
-        $collection->save();
-        self::logEvent(Event::COLLECTION_UPDATED, $collection->uuid, $orgId, $headers);
 
-        self::replaceCollectionAccess($orgId, $colId, $groups, $users);
+        // The access is removed and added again row by row: a failure must not leave it half replaced.
+        Transaction::run(static function () use ($collection, $orgId, $colId, $groups, $users): void {
+            $collection->save();
+            CollectionGroup::deleteAllByCollection($colId, $orgId);
+            CollectionUser::deleteAllByCollection($colId);
+            self::saveCollectionAccess($orgId, $colId, $groups, $users);
+        });
+        self::logEvent(Event::COLLECTION_UPDATED, $collection->uuid, $orgId, $headers);
 
         return Json::response($collection->toApiDetails($headers->user->uuid));
     }
@@ -542,7 +601,7 @@ final readonly class OrganizationsController
     /**
      * DELETE /api/organizations/{org_id}/collections/{col_id}
      */
-    public function deleteOrganizationCollection(ManagerHeaders $headers, Request $request, string $orgId, string $colId): EmptyResponse
+    public function deleteOrganizationCollection(CollectionDeleteHeaders $headers, Request $request, string $orgId, string $colId): EmptyResponse
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $this->deleteCollection($orgId, Uuid::parameter($request, $colId), $headers);
@@ -561,13 +620,19 @@ final readonly class OrganizationsController
         // Kennword: at most as many collections as the web vault selects, counted as sent.
         ItemLimits::checkBulk(count($collectionIds), 'delete', noun: 'collections');
 
-        // ManagerHeaders::from_loose
+        // CollectionDeleteHeaders::from_loose
         foreach ($collectionIds as $collectionId) {
             if (! Uuid::isValid($collectionId)) {
                 throw ApiError::message('Collection Id is malformed!');
             }
-            if (! OrgCollection::isCollManageableByUser($collectionId, $headers->membership->user_uuid)) {
+            if (! CollectionAction::Delete->allowedFor($headers->membership, $collectionId)) {
                 throw ApiError::message('Collection not found', logMessage: "The current user isn't a manager for this collection");
+            }
+        }
+        // All of them, before any is deleted.
+        foreach ($collectionIds as $collectionId) {
+            if (OrgCollection::findByUuidAndOrg($collectionId, $orgId)?->isDefaultUserCollection() === true) {
+                throw ApiError::message('You cannot delete collections with the type as DefaultUserCollection.');
             }
         }
 
@@ -581,16 +646,19 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/collections/{col_id}/details
      */
-    public function getOrgCollectionDetail(ManagerHeaders $headers, Request $request, string $orgId, string $colId): Response
+    public function getOrgCollectionDetail(CollectionReadHeaders $headers, Request $request, string $orgId, string $colId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $colId = Uuid::parameter($request, $colId);
 
-        $collection = OrgCollection::findByUuidAndUser($colId, $headers->user->uuid) ?? throw ApiError::message('Collection not found');
+        $member = Membership::findByUserAndOrg($headers->user->uuid, $orgId) ?? throw ApiError::message('User is not part of organization');
+        // A Custom member may read collections it is not assigned to.
+        $collection = ($member->atype === Membership::TYPE_CUSTOM
+            ? OrgCollection::findByUuidAndOrg($colId, $orgId)
+            : OrgCollection::findByUuidAndUser($colId, $headers->user->uuid)) ?? throw ApiError::message('Collection not found');
         if ($collection->org_uuid !== $orgId) {
             throw ApiError::message('Collection is not owned by organization');
         }
-        $member = Membership::findByUserAndOrg($headers->user->uuid, $orgId) ?? throw ApiError::message('User is not part of organization');
 
         $types = self::membershipTypes($orgId);
         $users = array_map(
@@ -610,7 +678,7 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/collections/{col_id}/users
      */
-    public function getCollectionUsers(ManagerHeaders $headers, Request $request, string $orgId, string $colId): Response
+    public function getCollectionUsers(CollectionUsersReadHeaders $headers, Request $request, string $orgId, string $colId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $colId = Uuid::parameter($request, $colId);
@@ -626,18 +694,22 @@ final readonly class OrganizationsController
     }
 
     /**
-     * GET /api/organizations/{org_id}/users
+     * GET /api/organizations/{org_id}/users. As in Bitwarden, Manage account
+     * recovery alone only lists the members whose account it can recover.
      */
     public function getMembers(ManagerHeadersLoose $headers, Request $request, string $orgId): Response
     {
         $includeCollections = self::optionalQueryBool($request, 'includeCollections');
         $includeGroups = self::optionalQueryBool($request, 'includeGroups');
         $orgId = $this->orgId($request, $orgId, $headers);
-        if (! $headers->membership->hasFullAccess()) {
+        $recoveryOnly = ! $headers->membership->hasFullAccess() && ! $headers->membership->hasCustomPermission(CustomPermission::ManageUsers);
+        if ($recoveryOnly && ! $headers->membership->hasCustomPermission(CustomPermission::ManageResetPassword)) {
             throw ApiError::message('Resource not found.', 404, 'User does not have full access');
         }
 
-        $members = Membership::findByOrg($orgId)->map(static fn (Membership $member): array => $member->toApiDetailsForAdmin($includeCollections ?? false, $includeGroups ?? false))->all();
+        $members = Membership::findByOrg($orgId)
+            ->filter(static fn (Membership $member): bool => ! $recoveryOnly || ($member->status === Membership::STATUS_CONFIRMED && $member->reset_password_key !== null))
+            ->map(static fn (Membership $member): array => $member->toApiDetailsForAdmin($includeCollections ?? false, $includeGroups ?? false))->all();
 
         return Json::response(Json::sorted(['data' => array_values($members), 'object' => 'list', 'continuationToken' => null]));
     }
@@ -648,6 +720,14 @@ final readonly class OrganizationsController
     public function getOrgUserMiniDetails(ManagerHeadersLoose $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
+        // Event logs and reports show basic member details as well.
+        $member = $headers->membership;
+        if ($member->atype === Membership::TYPE_CUSTOM
+            && ! $member->hasCustomPermission(CustomPermission::AccessEventLogs)
+            && ! $member->hasCustomPermission(CustomPermission::AccessReports)
+            && ! self::mayAssignCollectionAccess($member)) {
+            throw ApiError::message('Resource not found.', 404, 'User does not have access');
+        }
         $members = Membership::findByOrg($orgId)->map(static fn (Membership $member): array => $member->toApiMiniDetails())->all();
 
         return Json::response(Json::sorted(['data' => array_values($members), 'object' => 'list', 'continuationToken' => null]));
@@ -656,7 +736,7 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/users/{member_id}
      */
-    public function getUser(AdminHeaders $headers, Request $request, string $orgId, string $memberId): Response
+    public function getUser(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): Response
     {
         $includeCollections = self::optionalQueryBool($request, 'includeCollections');
         // With groups the collections must come too, or saving would lose them.
@@ -673,40 +753,16 @@ final readonly class OrganizationsController
      * POST /api/organizations/{org_id}/users/invite: without mail, existing
      * users join as accepted, new ones get an invitation to register.
      */
-    public function sendInvite(AdminHeaders $headers, Request $request, string $orgId): EmptyResponse
+    public function sendInvite(ManageUsersHeaders $headers, Request $request, string $orgId): EmptyResponse
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
         $emails = $body->stringList('emails');
         // Kennword: as many addresses as Bitwarden's servers take.
         ItemLimits::checkInvites(count($emails));
-        $groups = $body->stringList('groups');
-        $rawType = self::rawType($body);
-        $collectionsField = $body->value('collections');
-        $collections = $collectionsField === null ? [] : array_map(self::collectionAccessData(...), $body->objectList('collections'));
-        $permissions = self::permissions($body);
-
-        // InviteData::validate
-        $orgCollections = OrgCollection::findByOrganization($orgId)->pluck('uuid')->all();
-        self::checkListLength($collections, static fn (): int => count($orgCollections), 'Invalid collection', 'collections');
-        foreach ($collections as $collection) {
-            if (! in_array($collection['id'], $orgCollections, true)) {
-                throw ApiError::message('Invalid collection', logMessage: 'Collection '.EscapeDebug::of($collection['id'])." does not belong to organization {$orgId}!");
-            }
-        }
-        $orgGroups = self::groupIds($orgId);
-        self::checkListLength($groups, static fn (): int => count($orgGroups), 'Invalid group', 'groups');
-        foreach ($groups as $group) {
-            if (! in_array($group, $orgGroups, true)) {
-                throw ApiError::message('Invalid group', logMessage: 'Group '.EscapeDebug::of($group)." does not belong to organization {$orgId}!");
-            }
-        }
-
-        $newType = Membership::typeFromString($rawType) ?? throw ApiError::message('Invalid type');
-        if ($newType !== Membership::TYPE_USER && $headers->membership->atype !== Membership::TYPE_OWNER) {
-            throw ApiError::message('Only Owners can invite Managers, Admins or Owners');
-        }
-        $accessAll = self::accessAll($newType, $rawType, $permissions);
+        $data = self::memberData($body);
+        [$newType, $accessAll, $permissions, $collections] = self::checkMemberGrants($headers, null, $data);
+        $groups = $data['groups'];
 
         foreach ($emails as $email) {
             $status = Membership::STATUS_INVITED;
@@ -739,10 +795,17 @@ final readonly class OrganizationsController
             }
 
             $member = Membership::new($user->uuid, $orgId, $headers->user->email);
+            $member->setType($newType);
             $member->access_all = $accessAll;
-            $member->atype = $newType;
+            if ($permissions !== null) {
+                $member->setCustomPermissions($permissions);
+            }
             $member->status = $status;
-            $member->save();
+            // With its access, before the mail: a failure must not leave the member with a part of it.
+            Transaction::run(static function () use ($member, $accessAll, $collections, $groups): void {
+                $member->save();
+                self::saveMemberAccess($member, $accessAll ? [] : $collections, $groups);
+            });
 
             if ($this->config->mailEnabled()) {
                 $org = Organization::findByUuid($orgId) ?? throw ApiError::message('Error looking up organization');
@@ -761,17 +824,6 @@ final readonly class OrganizationsController
             }
 
             self::logEvent(Event::ORGANIZATION_USER_INVITED, $member->uuid, $orgId, $headers);
-
-            if (! $accessAll) {
-                foreach ($collections as $collection) {
-                    OrgCollection::findByUuidAndOrg($collection['id'], $orgId) ?? throw ApiError::message('Collection not found in Organization');
-                    CollectionUser::save($user->uuid, $collection['id'], $collection['readOnly'], $collection['hidePasswords'], $collection['manage']);
-                }
-            }
-
-            foreach ($groups as $group) {
-                self::addToGroup($orgId, $group, $member->uuid);
-            }
         }
 
         return new EmptyResponse;
@@ -829,7 +881,7 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/users/{member_id}/reinvite
      */
-    public function reinviteMember(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function reinviteMember(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $this->reinvite($orgId, Uuid::parameter($request, $memberId), $headers->user->email);
@@ -840,7 +892,7 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/users/reinvite
      */
-    public function bulkReinviteMembers(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function bulkReinviteMembers(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
@@ -853,15 +905,16 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/users/{member_id}/confirm
      */
-    public function confirmInvite(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function confirmInvite(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $memberId = Uuid::parameter($request, $memberId);
         $orgId = Uuid::parameter($request, $orgId);
         $body = Body::json($request);
         $body->optionalString('id');
         $key = $body->optionalString('key') ?? '';
+        $collectionName = self::defaultUserCollectionName($body);
 
-        $this->confirm($orgId, $memberId, $key, $headers);
+        $this->confirm($orgId, $memberId, $key, $collectionName, $headers);
 
         return new EmptyResponse;
     }
@@ -869,7 +922,7 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/users/confirm
      */
-    public function bulkConfirmInvite(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function bulkConfirmInvite(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
@@ -877,11 +930,12 @@ final readonly class OrganizationsController
         // Kennword: at most as many members as the web vault selects.
         ItemLimits::checkBulk(count($keys ?? []), 'confirm', noun: 'members');
         $invites = array_map(static fn (Fields $invite): array => [$invite->optionalString('id'), $invite->optionalString('key')], $keys ?? []);
+        $collectionName = self::defaultUserCollectionName($body);
 
         $responses = [];
         foreach ($invites as [$memberId, $key]) {
             $memberId ?? throw ApiError::message('Member id is required');
-            $responses[] = self::bulkItem($memberId, 'OrganizationBulkConfirmResponseModel', 'confirm', fn () => $this->confirm($orgId, $memberId, $key ?? '', $headers));
+            $responses[] = self::bulkItem($memberId, 'OrganizationBulkConfirmResponseModel', 'confirm', fn () => $this->confirm($orgId, $memberId, $key ?? '', $collectionName, $headers));
         }
         if ($keys === null) {
             logger()->error('No keys to confirm');
@@ -893,58 +947,40 @@ final readonly class OrganizationsController
     /**
      * PUT /api/organizations/{org_id}/users/{member_id}: type and collections.
      */
-    public function editMember(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function editMember(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $memberId = Uuid::parameter($request, $memberId);
         $body = Body::json($request);
-        $rawType = self::rawType($body);
-        $collections = $body->value('collections') === null ? [] : array_map(self::collectionAccessData(...), $body->objectList('collections'));
-        $groups = $body->value('groups') === null ? [] : $body->stringList('groups');
-        $permissions = self::permissions($body);
-        self::checkListLength($collections, static fn (): int => OrgCollection::countByOrg($orgId), 'Collection not found in Organization', 'collections');
-        self::checkListLength($groups, static fn (): int => Group::countByOrg($orgId), 'Group not found in Organization', 'groups');
-
-        $newType = Membership::typeFromString($rawType) ?? throw ApiError::message('Invalid type');
-        $accessAll = self::accessAll($newType, $rawType, $permissions);
+        $data = self::memberData($body);
+        $collectionName = self::defaultUserCollectionName($body);
 
         $member = Membership::findByUuidAndOrg($memberId, $orgId) ?? throw ApiError::message("The specified user isn't member of the organization");
+        // The current role must be one the caller may manage, as well as the new one.
+        self::checkRoleManageable($headers->membership, $member->atype);
+        [$newType, $accessAll, $permissions, $collections] = self::checkMemberGrants($headers, $member, $data);
 
-        if ($newType !== $member->atype
-            && (Membership::typeAtLeast($member->atype, Membership::TYPE_ADMIN) || Membership::typeAtLeast($newType, Membership::TYPE_ADMIN))
-            && $headers->membership->atype !== Membership::TYPE_OWNER) {
-            throw ApiError::message('Only Owners can grant and remove Admin or Owner privileges');
-        }
-        if ($member->atype === Membership::TYPE_OWNER && $headers->membership->atype !== Membership::TYPE_OWNER) {
-            throw ApiError::message('Only Owners can edit Owner users');
-        }
-        if ($member->atype === Membership::TYPE_OWNER && $newType !== Membership::TYPE_OWNER && $member->status === Membership::STATUS_CONFIRMED
-            && Membership::countConfirmedByOrgAndType($orgId, Membership::TYPE_OWNER) <= 1) {
-            throw ApiError::message("Can't delete the last owner");
+        // A Manager whose permissions change only becomes a Custom member if that keeps what it may do.
+        $loss = $newType === Membership::TYPE_CUSTOM && $permissions !== null ? $member->customRoleConversionLoss($permissions) : null;
+        if ($loss !== null) {
+            throw ApiError::message($loss);
         }
 
-        $member->access_all = $accessAll;
-        $member->atype = $newType;
-        // After the change: admins are exempt.
-        OrgPolicy::checkUserAllowed($member, 'modify');
+        $demoted = $member->atLeast(Membership::TYPE_ADMIN) && ! Membership::typeAtLeast($newType, Membership::TYPE_ADMIN);
+        $member->changeType($newType, $accessAll, $permissions);
 
-        foreach (CollectionUser::findByOrganizationAndUserUuid($orgId, $member->user_uuid) as $access) {
-            $access->delete();
+        // The access is removed and added again row by row: a failure must not leave the member half updated.
+        Transaction::run(static function () use ($member, $orgId, $collections, $data): void {
+            CollectionUser::deleteAllButMyItemsByUserAndOrg($member->user_uuid, $orgId);
+            GroupUser::deleteAllByMember($member->uuid);
+            self::saveMemberAccess($member, $member->access_all ? [] : $collections, $data['groups']);
+            $member->save();
+        });
+        // Only once the demotion is stored, see confirm().
+        if ($demoted) {
+            OrgCollection::createDefaultUserCollection($member, $collectionName);
         }
-        if (! $accessAll) {
-            foreach ($collections as $collection) {
-                OrgCollection::findByUuidAndOrg($collection['id'], $orgId) ?? throw ApiError::message('Collection not found in Organization');
-                CollectionUser::save($member->user_uuid, $collection['id'], $collection['readOnly'], $collection['hidePasswords'], $collection['manage']);
-            }
-        }
-
-        GroupUser::deleteAllByMember($member->uuid);
-        foreach ($groups as $group) {
-            self::addToGroup($orgId, $group, $member->uuid);
-        }
-
         self::logEvent(Event::ORGANIZATION_USER_UPDATED, $member->uuid, $orgId, $headers);
-        $member->save();
 
         return new EmptyResponse;
     }
@@ -952,7 +988,7 @@ final readonly class OrganizationsController
     /**
      * DELETE /api/organizations/{org_id}/users/{member_id}
      */
-    public function deleteMember(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function deleteMember(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $memberId = Uuid::parameter($request, $memberId);
         $this->removeMember(Uuid::parameter($request, $orgId), $memberId, $headers);
@@ -963,7 +999,7 @@ final readonly class OrganizationsController
     /**
      * DELETE /api/organizations/{org_id}/users
      */
-    public function bulkDeleteMember(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function bulkDeleteMember(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
@@ -976,7 +1012,7 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/users/public-keys: of the members that exist.
      */
-    public function bulkPublicKeys(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function bulkPublicKeys(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $ids = Body::json($request)->stringList('ids');
@@ -998,7 +1034,7 @@ final readonly class OrganizationsController
     /**
      * PUT /api/organizations/{org_id}/users/{member_id}/revoke
      */
-    public function revokeMember(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function revokeMember(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $memberId = Uuid::parameter($request, $memberId);
         $this->revoke(Uuid::parameter($request, $orgId), $memberId, $headers);
@@ -1007,9 +1043,30 @@ final readonly class OrganizationsController
     }
 
     /**
+     * PUT /api/organizations/{org_id}/users/revoke-self: a member declines to
+     * move its personal items into its My Items, as the organization data
+     * ownership policy asks for.
+     */
+    public function revokeSelf(OrgMemberHeaders $headers, Request $request, string $orgId): EmptyResponse
+    {
+        $orgId = $this->orgId($request, $orgId, $headers);
+        $member = $headers->membership;
+        if (! OrgPolicy::isPersonalOwnershipEnforcedFor($member)) {
+            throw ApiError::message('User is not eligible for self-revocation. The organization data ownership policy must be enabled and the user must be a confirmed member.');
+        }
+
+        $member->revoke();
+        $member->save();
+        self::logEvent(Event::ORGANIZATION_USER_SELF_REVOKED, $member->uuid, $orgId, $headers);
+        $this->nt->sendUserUpdate(UpdateType::SyncOrgKeys, $headers->user, $headers->device->push_uuid);
+
+        return new EmptyResponse;
+    }
+
+    /**
      * PUT /api/organizations/{org_id}/users/revoke
      */
-    public function bulkRevokeMembers(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function bulkRevokeMembers(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $body = Body::json($request);
@@ -1024,13 +1081,25 @@ final readonly class OrganizationsController
     }
 
     /**
-     * PUT /api/organizations/{org_id}/users/{member_id}/restore, also /restore/vnext,
-     * which sends a default collection name that is not supported.
+     * PUT /api/organizations/{org_id}/users/{member_id}/restore
      */
-    public function restoreMember(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function restoreMember(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $memberId = Uuid::parameter($request, $memberId);
-        $this->restore(Uuid::parameter($request, $orgId), $memberId, $headers);
+        $this->restore(Uuid::parameter($request, $orgId), $memberId, null, $headers);
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * PUT /api/organizations/{org_id}/users/{member_id}/restore/vnext: with
+     * the name for the member's My Items.
+     */
+    public function restoreMemberVnext(ManageUsersHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    {
+        $memberId = Uuid::parameter($request, $memberId);
+        $orgId = Uuid::parameter($request, $orgId);
+        $this->restore($orgId, $memberId, self::defaultUserCollectionName(Body::json($request)), $headers);
 
         return new EmptyResponse;
     }
@@ -1038,86 +1107,186 @@ final readonly class OrganizationsController
     /**
      * PUT /api/organizations/{org_id}/users/restore
      */
-    public function bulkRestoreMembers(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function bulkRestoreMembers(ManageUsersHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
-        $ids = Body::json($request)->stringList('ids');
+        $body = Body::json($request);
+        $ids = $body->stringList('ids');
         // Kennword: at most as many members as the web vault selects.
         ItemLimits::checkBulk(count($ids), 'restore', noun: 'members');
+        $collectionName = self::defaultUserCollectionName($body);
 
-        return self::bulkResponse($ids, 'OrganizationUserBulkResponseModel', 'restore', fn (string $id) => $this->restore($orgId, $id, $headers));
+        return self::bulkResponse($ids, 'OrganizationUserBulkResponseModel', 'restore', fn (string $id) => $this->restore($orgId, $id, $collectionName, $headers));
     }
 
     /**
      * POST /api/ciphers/bulk-collections: adds the ciphers to the collections,
-     * or removes them. Ciphers the user cannot write to are skipped.
+     * or removes them.
      */
     public function postBulkCollections(Headers $headers, Request $request): EmptyResponse
     {
         $body = Body::json($request);
-        $orgId = $body->string('organizationId');
-        $cipherIds = $body->stringList('cipherIds');
-        $collectionIds = $body->stringList('collectionIds');
-        $remove = $body->bool('removeCollections');
+
+        return $this->bulkCollections($headers, $body->string('organizationId'), $body->stringList('cipherIds'), $body->stringList('collectionIds'), $body->bool('removeCollections'));
+    }
+
+    /**
+     * POST /api/ciphers/bulk-shared-folders: the same as Bitwarden calls it now.
+     */
+    public function postBulkSharedFolders(Headers $headers, Request $request): EmptyResponse
+    {
+        $body = Body::json($request);
+
+        return $this->bulkCollections($headers, $body->string('organizationId'), $body->stringList('cipherIds'), $body->stringList('sharedFolderIds'), $body->bool('removeSharedFolders'));
+    }
+
+    /**
+     * Everything is checked before anything changes; one cipher or collection
+     * the user may not change fails them all.
+     *
+     * @param  list<string>  $cipherIds
+     * @param  list<string>  $collectionIds
+     *
+     * @throws ApiError
+     */
+    private function bulkCollections(Headers $headers, string $orgId, array $cipherIds, array $collectionIds, bool $remove): EmptyResponse
+    {
         // Kennword: at most as many items and collections as the web vault selects, counted as sent.
         ItemLimits::checkBulk(count($cipherIds), 'select');
         ItemLimits::checkBulk(count($collectionIds), 'select', noun: 'collections');
         // HashSets: each id once.
         $cipherIds = array_values(array_unique($cipherIds));
         $collectionIds = array_values(array_unique($collectionIds));
+        $userUuid = $headers->user->uuid;
 
-        Membership::findConfirmedByUserAndOrg($headers->user->uuid, $orgId)
+        $member = Membership::findConfirmedByUserAndOrg($userUuid, $orgId)
             ?? throw ApiError::message('You need to be a Member of the Organization to call this endpoint');
 
-        $reachable = [];
-        foreach (OrgCollection::findByOrganizationAndUserUuid($orgId, $headers->user->uuid) as $collection) {
-            $reachable[$collection->uuid] = $collection;
+        // Who may edit any collection may use them all, but never the My Items of others. Others need an assignment
+        // whose highest ranked one writes, or access to all through a group.
+        $editAny = $member->canEditAnyCollection();
+        $writesAll = $editAny || (Group::enabled() && GroupUser::hasFullAccessByMember($orgId, $member->uuid));
+        $collections = [];
+        foreach ($editAny ? OrgCollection::findByOrganization($orgId) : OrgCollection::findByOrganizationAndUserUuid($orgId, $userUuid) as $collection) {
+            if (in_array($collection->uuid, $collectionIds, true) && ($collection->default_user_uuid ?? $userUuid) === $userUuid) {
+                $collections[$collection->uuid] = $collection;
+            }
         }
         foreach ($collectionIds as $collectionId) {
-            if (! isset($reachable[$collectionId]) || ! $reachable[$collectionId]->isWritableByUser($headers->user->uuid)) {
+            $collection = $collections[$collectionId] ?? null;
+            if ($collection === null || (! $writesAll && ($collection->assignedAccess($userUuid)[0] ?? true))) {
                 throw ApiError::message('Resource not found', 404, 'User does not have access to a collection');
             }
         }
 
+        // Write access with visible passwords: otherwise a member could link a cipher whose passwords are hidden from
+        // them to a collection where they are not, and read them there.
+        $ciphers = [];
         foreach ($cipherIds as $cipherId) {
-            // Gone ciphers are skipped; they may just have been deleted. Unlike Vaultwarden, which only asks for
-            // write access, the user needs what PUT /ciphers/{id}/collections asks for: write access with visible
-            // passwords, or manage. Otherwise a member could link a cipher whose passwords are hidden from them to
-            // a collection where they are not, and read them there.
-            $cipher = Cipher::findByUuidAndOrg($cipherId, $orgId);
-            if ($cipher === null || ! $cipher->isInEditableCollectionByUser($headers->user->uuid)) {
-                continue;
+            $cipher = Cipher::findByUuidAndOrg($cipherId, $orgId) ?? throw ApiError::message('Resource not found', 404, 'Cipher not found in the organization');
+            [$readOnly, $hidePasswords] = $cipher->accessRestrictions($userUuid, CipherAccessScope::OrganizationAdmin) ?? [true, true];
+            if ($readOnly || $hidePasswords) {
+                throw ApiError::message('Resource not found', 404, 'User may not change the collections of a cipher');
             }
-            foreach ($collectionIds as $collectionId) {
-                if ($remove) {
-                    CollectionCipher::delete($cipher->uuid, $collectionId);
-                } else {
-                    CollectionCipher::save($cipher->uuid, $collectionId);
-                }
+            if (! $remove) {
+                CiphersController::checkNotOnlyInMyItemsOfOthers($cipher, $userUuid);
+            }
+            $ciphers[] = $cipher;
+        }
+
+        // Only the user's own can be among them.
+        $myItems = $remove ? null : array_find($collections, static fn (OrgCollection $collection): bool => $collection->isDefaultUserCollection());
+        if ($myItems !== null) {
+            foreach ($ciphers as $cipher) {
+                $myItems->checkCipherAssignment($cipher->accessibleCollections($userUuid), CollectionCipher::findMyItemsOfCipher($cipher->uuid));
             }
         }
+
+        Transaction::run(static function () use ($ciphers, $collectionIds, $remove, $myItems): void {
+            foreach ($ciphers as $cipher) {
+                // Moved into My Items, an unassigned cipher is taken from the members with access to the whole
+                // organization, so they sync as well.
+                if ($myItems !== null) {
+                    $cipher->updateUsersRevision();
+                }
+                foreach ($collectionIds as $collectionId) {
+                    if ($remove) {
+                        CollectionCipher::delete($cipher->uuid, $collectionId);
+                    } else {
+                        CollectionCipher::save($cipher->uuid, $collectionId);
+                    }
+                }
+            }
+        });
 
         return new EmptyResponse;
     }
 
     /**
-     * GET /api/ciphers/organization-details?organizationId=: the organization's
-     * ciphers as an admin sees them.
+     * GET /api/ciphers/organization-details?organizationId=&includeMemberItems=:
+     * the organization's ciphers as an admin sees them; for the reports with
+     * those that are only in the members' My Items.
      */
     public function getOrgDetails(ManagerHeadersLoose $headers, Request $request): Response
     {
         $orgId = Query::first($request, 'organizationId') ?? throw new HttpStatus(404, 'No organizationId.');
+        $includeMemberItems = self::queryBool($request, 'includeMemberItems');
         if ($orgId !== $headers->membership->org_uuid) {
             throw ApiError::message('Resource not found.', 404, "Organization id's do not match");
         }
-        if (! $headers->membership->hasFullAccess()) {
+        if (! $headers->membership->canListAllCiphers()) {
             throw ApiError::message('Resource not found.', 404, 'User does not have full access');
         }
 
-        $sync = CiphersController::syncData($headers->user->uuid, organizationView: true);
-        $ciphers = Cipher::findByOrg($orgId)->map(static fn (Cipher $cipher): array => $cipher->toApi($headers->host, $headers->user->uuid, $sync, organizationView: true))->all();
+        return Json::response(Json::sorted(['data' => self::orgCiphers($orgId, $headers, $includeMemberItems), 'object' => 'list', 'continuationToken' => null]));
+    }
 
-        return Json::response(Json::sorted(['data' => array_values($ciphers), 'object' => 'list', 'continuationToken' => null]));
+    /**
+     * get_org_details_impl
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws ApiError
+     */
+    private static function orgCiphers(string $orgId, OrgHeaders $headers, bool $includeMemberItems): array
+    {
+        $ciphers = Cipher::findByOrg($orgId);
+        if (! $includeMemberItems) {
+            $myItemsOnly = CollectionCipher::findMyItemsOnlyByOrgs([$orgId]);
+            $ciphers = $ciphers->reject(static fn (Cipher $cipher): bool => isset($myItemsOnly[$cipher->uuid]));
+        }
+
+        $sync = CiphersController::syncData($headers->user->uuid, organizationView: true);
+        $sync['collections'] = Cipher::collectionsWithCipherByOrganization($orgId);
+        // The members' items list all their collections, My Items last, the organization's none of those.
+        foreach (CollectionCipher::findMyItemsByOrg($orgId) as $cipherUuid => $myItems) {
+            $shared = array_values(array_diff($sync['collections'][$cipherUuid] ?? [], $myItems));
+            $sync['collections'][$cipherUuid] = $includeMemberItems ? [...$shared, ...$myItems] : $shared;
+        }
+
+        return array_values($ciphers->map(static fn (Cipher $cipher): array => $cipher->toApi($headers->host, $headers->user->uuid, $sync, organizationView: true))->all());
+    }
+
+    /**
+     * GET /api/ciphers/organization-details/assigned?organizationId=: what the
+     * Admin Console lists for a member who may not edit every cipher. As in
+     * Bitwarden, for any confirmed member.
+     */
+    public function getAssignedOrgDetails(Headers $headers, Request $request): Response
+    {
+        $orgId = Query::first($request, 'organizationId') ?? throw new HttpStatus(404, 'No organizationId.');
+        $member = Membership::findConfirmedByUserAndOrg($headers->user->uuid, $orgId)
+            ?? throw ApiError::message('Resource not found.', 404, 'User is not a confirmed member of the organization');
+
+        [$assigned, $unassigned] = Cipher::findAssignedToMember($member);
+        // Those of the member's vault as they are there, those in no collection as the Admin Console may use them.
+        $sync = CiphersController::syncData($headers->user->uuid);
+        $ciphers = [
+            ...array_map(static fn (Cipher $cipher): array => $cipher->toApi($headers->host, $headers->user->uuid, $sync), $assigned),
+            ...array_map(static fn (Cipher $cipher): array => $cipher->toApi($headers->host, $headers->user->uuid, scope: CipherAccessScope::OrganizationAdmin), $unassigned),
+        ];
+
+        return Json::response(Json::sorted(['data' => $ciphers, 'object' => 'list', 'continuationToken' => null]));
     }
 
     /**
@@ -1125,7 +1294,7 @@ final readonly class OrganizationsController
      * admin sets a new master password for an enrolled member, or removes
      * their two-factor login. The member gets a mail first.
      */
-    public function putRecoverAccount(AdminHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
+    public function putRecoverAccount(ManageResetPasswordHeaders $headers, Request $request, string $orgId, string $memberId): EmptyResponse
     {
         $orgId = Uuid::parameter($request, $orgId);
         $memberId = Uuid::parameter($request, $memberId);
@@ -1209,7 +1378,7 @@ final readonly class OrganizationsController
      * GET /api/organizations/{org_id}/users/{member_id}/reset-password-details:
      * what an admin needs to set a new master password.
      */
-    public function getResetPasswordDetails(AdminHeaders $headers, Request $request, string $orgId, string $memberId): Response
+    public function getResetPasswordDetails(ManageResetPasswordHeaders $headers, Request $request, string $orgId, string $memberId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $memberId = Uuid::parameter($request, $memberId);
@@ -1273,7 +1442,7 @@ final readonly class OrganizationsController
 
     /**
      * POST /api/ciphers/import-organization?organizationId=: ciphers into
-     * existing or new collections. Ciphers that fail are skipped silently.
+     * existing or new collections, all of them or none.
      */
     public function postOrgImport(OrgMemberHeaders $headers, Request $request): EmptyResponse
     {
@@ -1285,92 +1454,140 @@ final readonly class OrganizationsController
             'id' => $collection->optionalString('id'),
             'externalId' => $collection->optionalString('externalId'),
         ], $body->objectList('collections'));
-        $relations = array_map(
-            static fn (Fields $relation): array => [$relation->unsigned('key'), $relation->unsigned('value')],
-            $body->objectList('collectionRelationships'),
+        $relations = self::importRelations($body, 'collectionRelationships');
+        // The clients keep the folders of an import into My Items.
+        $folders = array_map(
+            static fn (Fields $folder): array => [$folder->string('name'), $folder->optionalNonEmptyString('id')],
+            $body->value('folders') === null ? [] : $body->objectList('folders'),
         );
-        // Upstream reads no folders here, Bitwarden counts them too.
-        $count = static fn (mixed $list): int => is_array($list) ? count($list) : 0;
-        ItemLimits::checkOrganizationImport(count($ciphers), count($collections), count($relations),
-            $count($body->value('folders')), $count($body->value('folderRelationships')));
+        $folderRelations = $body->value('folderRelationships') === null ? [] : self::importRelations($body, 'folderRelationships');
+        ItemLimits::checkOrganizationImport(count($ciphers), count($collections), count($relations), count($folders), count($folderRelations));
 
-        if ($orgId !== $headers->membership->org_uuid) {
+        $member = $headers->membership;
+        if ($orgId !== $member->org_uuid) {
             throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
         }
         // The guard lets invited and accepted members through too.
-        if ($headers->membership->status !== Membership::STATUS_CONFIRMED) {
+        if ($member->status !== Membership::STATUS_CONFIRMED) {
             throw ApiError::message('You need to be a Member of the Organization to call this endpoint');
         }
 
-        // Nothing is imported if one item is invalid.
         $ciphersController = app(CiphersController::class);
         $ciphersController->validateCipherData($ciphers);
-
-        $existing = [];
-        foreach (OrgCollection::findByOrganization($orgId) as $collection) {
-            $existing[$collection->uuid] = $collection;
-        }
-        $collectionIds = [];
-        foreach ($collections as $data) {
-            $collection = $data['id'] === null ? null : ($existing[$data['id']] ?? null);
-            if ($collection !== null) {
-                if ($headers->membership->typeBelow(Membership::TYPE_ADMIN) && ! $collection->isWritableByUser($headers->membership->user_uuid)) {
-                    throw ApiError::compact("The current user isn't allowed to manage this collection");
-                }
-            } else {
-                // Only members who manage all collections may create new ones.
-                if ($headers->membership->typeBelow(Membership::TYPE_ADMIN) && ! $headers->membership->hasFullAccess()) {
-                    throw ApiError::compact("The current user isn't allowed to create new collections");
-                }
-                $collection = OrgCollection::new($orgId, $data['name'], $data['externalId']);
-                $collection->save();
+        foreach ($relations as [$cipherIndex, $collectionIndex]) {
+            if (! isset($ciphers[$cipherIndex], $collections[$collectionIndex])) {
+                throw ApiError::compact('Invalid collection relationship');
             }
-            $collectionIds[] = $collection->uuid;
         }
 
         $userHeaders = new Headers($headers->host, $headers->device, $headers->user, $headers->ip);
-        $cipherIds = [];
-        foreach ($ciphers as $data) {
-            $data->folderId = null;
-            // The organization of the request, whatever the client claims.
-            $data->organizationId = $orgId;
-            $cipher = Cipher::new($data->type);
-            try {
-                $ciphersController->updateCipherFromData($cipher, $data, $userHeaders, UpdateType::None, $collectionIds);
-            } catch (ApiError) {
-                // Upstream ignores the cipher's errors, but still relates its id below.
+        // The permissions are checked in the transaction, too, and a failure of a later cipher takes back the
+        // collections created before it.
+        Transaction::run(static function () use ($orgId, $member, $ciphers, $collections, $relations, $folders, $folderRelations, $ciphersController, $userHeaders): void {
+            $importExport = $member->hasCustomPermission(CustomPermission::AccessImportExport);
+            $existing = self::checkImportCollections($orgId, $member, $collections);
+            $collectionIds = [];
+            foreach ($collections as $data) {
+                $collection = $data['id'] === null ? null : ($existing[$data['id']] ?? null);
+                if ($collection === null) {
+                    $collection = OrgCollection::new($orgId, $data['name'], $data['externalId']);
+                    $collection->save();
+                    // A Custom member has no access to all, so it manages what it creates.
+                    if ($member->atype === Membership::TYPE_CUSTOM) {
+                        CollectionUser::save($member->user_uuid, $collection->uuid, false, false, true);
+                    }
+                }
+                $collectionIds[] = $collection->uuid;
             }
-            $cipherIds[] = $cipher->uuid;
-        }
+            $folderOfCipher = CiphersController::importFolders($folders, $folderRelations, $member->user_uuid);
 
-        foreach ($relations as [$cipherIndex, $collectionIndex]) {
-            if (! isset($cipherIds[$cipherIndex], $collectionIds[$collectionIndex])) {
-                throw ApiError::compact('Invalid collection relationship');
+            $assigned = [];
+            foreach ($relations as [$cipherIndex, $collectionIndex]) {
+                $assigned[$cipherIndex][$collectionIndex] = $collectionIds[$collectionIndex];
             }
-            CollectionCipher::save($cipherIds[$cipherIndex], $collectionIds[$collectionIndex]);
-        }
-
-        $headers->user->updateRevision();
+            foreach ($ciphers as $index => $data) {
+                // Only the relationships of the import set a folder, and only the request the organization.
+                $data->folderId = $folderOfCipher[$index] ?? null;
+                $data->organizationId = $orgId;
+                $cipher = Cipher::new($data->type);
+                $cipherCollections = array_values($assigned[$index] ?? []);
+                $ciphersController->updateCipherFromData($cipher, $data, $userHeaders, UpdateType::None, $cipherCollections, sideEffects: false, unassignedOrgImport: $importExport);
+                foreach ($cipherCollections as $collectionId) {
+                    CollectionCipher::save($cipher->uuid, $collectionId);
+                }
+            }
+            $userHeaders->user->updateRevision();
+        });
 
         return new EmptyResponse;
     }
 
     /**
-     * GET /api/organizations/{org_id}/export: all collections and ciphers,
-     * for owners and admins; exporting only managed collections is not supported.
+     * @return list<array{int<0, max>, int<0, max>}> Index of the cipher and of its collection or folder
+     *
+     * @throws HttpStatus
      */
-    public function getOrgExport(AdminHeaders $headers, Request $request, string $orgId): Response
+    private static function importRelations(Fields $body, string $name): array
+    {
+        return array_map(static fn (Fields $relation): array => [$relation->unsigned('key'), $relation->unsigned('value')], $body->objectList($name));
+    }
+
+    /**
+     * validate_org_import_collections: owners, admins and members who may edit
+     * any collection import into every one. Managers need write access, others
+     * the manage option, and My Items take imports of their owner only. New
+     * collections need the permission to create or to import.
+     *
+     * @param  list<array{name: string, id: ?string, externalId: ?string}>  $collections
+     * @return array<string, OrgCollection> The organization's collections
+     *
+     * @throws ApiError
+     */
+    private static function checkImportCollections(string $orgId, Membership $member, array $collections): array
+    {
+        $existing = [];
+        foreach (OrgCollection::findByOrganization($orgId) as $collection) {
+            $existing[$collection->uuid] = $collection;
+        }
+        $editAny = $member->atLeast(Membership::TYPE_ADMIN) || $member->canEditAnyCollection();
+        $mayCreate = $editAny || $member->hasCustomPermission(CustomPermission::CreateNewCollections) || $member->hasCustomPermission(CustomPermission::AccessImportExport);
+        $manageable = $editAny || $member->atype === Membership::TYPE_MANAGER ? [] : OrgCollection::findExplicitlyManageableByUser($orgId, $member->user_uuid);
+
+        foreach ($collections as $data) {
+            $collection = $data['id'] === null ? null : ($existing[$data['id']] ?? null);
+            if ($collection === null) {
+                if (! $mayCreate) {
+                    throw ApiError::compact("The current user isn't allowed to create new collections");
+                }
+
+                continue;
+            }
+            $mayImport = $editAny || in_array($collection->uuid, $manageable, true)
+                || (($member->atype === Membership::TYPE_MANAGER || $collection->isDefaultUserCollection()) && $collection->isWritableByUser($member->user_uuid));
+            if (! $mayImport) {
+                throw ApiError::compact("The current user isn't allowed to manage this collection");
+            }
+        }
+
+        return $existing;
+    }
+
+    /**
+     * GET /api/organizations/{org_id}/export: all shared collections and their
+     * ciphers, for owners, admins and Custom members with Access
+     * import/export; exporting only managed collections is not supported.
+     */
+    public function getOrgExport(AccessImportExportHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
 
-        $collections = OrgCollection::findByOrganization($orgId)->map(static fn (OrgCollection $collection): array => $collection->toApi())->all();
-        $sync = CiphersController::syncData($headers->user->uuid, organizationView: true);
-        $ciphers = Cipher::findByOrg($orgId)->map(static fn (Cipher $cipher): array => $cipher->toApi($headers->host, $headers->user->uuid, $sync, organizationView: true))->all();
+        $collections = array_map(static fn (OrgCollection $collection): array => $collection->toApi(), self::sharedCollections($orgId));
+        $ciphers = self::orgCiphers($orgId, $headers, includeMemberItems: false);
 
         // Clients cannot read keys with an upper-case first letter.
         return Json::response(Json::sorted([
-            'collections' => JsonValue::lowercaseFirstKeys(array_values($collections)),
-            'ciphers' => JsonValue::lowercaseFirstKeys(array_values($ciphers)),
+            'collections' => JsonValue::lowercaseFirstKeys($collections),
+            'ciphers' => JsonValue::lowercaseFirstKeys($ciphers),
         ]));
     }
 
@@ -1393,7 +1610,8 @@ final readonly class OrganizationsController
 
     /**
      * GET /api/organizations/{org_id}/groups: for members with full access,
-     * also through a group, or who manage a collection, to assign groups.
+     * also through a group, who may assign groups to a collection, or whose
+     * permissions need the names.
      */
     public function getGroups(ManagerHeadersLoose $headers, Request $request, string $orgId): Response
     {
@@ -1402,7 +1620,7 @@ final readonly class OrganizationsController
 
     /**
      * GET /api/organizations/{org_id}/groups/details: with the groups'
-     * collections, for members with full access only.
+     * collections, for members with full access or who manage members or groups.
      */
     public function getGroupsDetails(ManagerHeadersLoose $headers, Request $request, string $orgId): Response
     {
@@ -1412,24 +1630,29 @@ final readonly class OrganizationsController
     /**
      * POST /api/organizations/{org_id}/groups
      */
-    public function postGroups(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function postGroups(ManageGroupsHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $data = self::groupRequest(Body::json($request));
         $this->checkGroups($orgId, $headers);
+        // Only owners and admins may give a group access to all collections or an id of the directory connector.
+        if ($headers->membership->atype === Membership::TYPE_CUSTOM) {
+            [$data['accessAll'], $data['externalId']] = [null, null];
+        }
         self::validateGroupRequest($orgId, $data);
 
-        $group = Group::new($orgId, $data['name'], $data['accessAll'], $data['externalId']);
+        $group = Group::new($orgId, $data['name'], $data['accessAll'] ?? false, $data['externalId']);
+        $response = self::addUpdateGroup($group, $data, $orgId, $headers);
         self::logEvent(Event::GROUP_CREATED, $group->uuid, $orgId, $headers);
 
-        return Json::response(self::addUpdateGroup($group, $data, $orgId, $headers));
+        return Json::response($response);
     }
 
     /**
      * PUT /api/organizations/{org_id}/groups/{group_id}: the external id stays,
      * only the directory import sets it.
      */
-    public function putGroup(AdminHeaders $headers, Request $request, string $orgId, string $groupId): Response
+    public function putGroup(ManageGroupsHeaders $headers, Request $request, string $orgId, string $groupId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $groupId = Uuid::parameter($request, $groupId);
@@ -1439,19 +1662,21 @@ final readonly class OrganizationsController
         $group = self::findGroup($groupId, $orgId);
         self::validateGroupRequest($orgId, $data);
         $group->name = $data['name'];
-        $group->access_all = $data['accessAll'];
+        // The access to all collections stays when the client does not send it, and for Custom members.
+        if ($data['accessAll'] !== null && $headers->membership->atype !== Membership::TYPE_CUSTOM) {
+            $group->access_all = $data['accessAll'];
+        }
 
-        CollectionGroup::deleteAllByGroup($groupId, $orgId);
-        GroupUser::deleteAllByGroup($groupId, $orgId);
+        $response = self::addUpdateGroup($group, $data, $orgId, $headers);
         self::logEvent(Event::GROUP_UPDATED, $group->uuid, $orgId, $headers);
 
-        return Json::response(self::addUpdateGroup($group, $data, $orgId, $headers));
+        return Json::response($response);
     }
 
     /**
      * GET /api/organizations/{org_id}/groups/{group_id}/details
      */
-    public function getGroupDetails(AdminHeaders $headers, Request $request, string $orgId, string $groupId): Response
+    public function getGroupDetails(ManageGroupsHeaders $headers, Request $request, string $orgId, string $groupId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $groupId = Uuid::parameter($request, $groupId);
@@ -1463,7 +1688,7 @@ final readonly class OrganizationsController
     /**
      * DELETE /api/organizations/{org_id}/groups/{group_id}
      */
-    public function deleteGroup(AdminHeaders $headers, Request $request, string $orgId, string $groupId): EmptyResponse
+    public function deleteGroup(ManageGroupsHeaders $headers, Request $request, string $orgId, string $groupId): EmptyResponse
     {
         $orgId = Uuid::parameter($request, $orgId);
         $this->deleteGroupImpl($orgId, Uuid::parameter($request, $groupId), $headers);
@@ -1474,7 +1699,7 @@ final readonly class OrganizationsController
     /**
      * DELETE /api/organizations/{org_id}/groups: one after the other, until one fails.
      */
-    public function bulkDeleteGroups(AdminHeaders $headers, Request $request, string $orgId): EmptyResponse
+    public function bulkDeleteGroups(ManageGroupsHeaders $headers, Request $request, string $orgId): EmptyResponse
     {
         $orgId = Uuid::parameter($request, $orgId);
         $ids = Body::json($request)->stringList('ids');
@@ -1490,7 +1715,7 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/groups/{group_id}
      */
-    public function getGroup(AdminHeaders $headers, Request $request, string $orgId, string $groupId): Response
+    public function getGroup(ManageGroupsHeaders $headers, Request $request, string $orgId, string $groupId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $groupId = Uuid::parameter($request, $groupId);
@@ -1502,7 +1727,7 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/groups/{group_id}/users: the ids of its memberships.
      */
-    public function getGroupMembers(AdminHeaders $headers, Request $request, string $orgId, string $groupId): Response
+    public function getGroupMembers(ManageGroupsHeaders $headers, Request $request, string $orgId, string $groupId): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $groupId = Uuid::parameter($request, $groupId);
@@ -1517,7 +1742,7 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/policies
      */
-    public function listPolicies(AdminHeaders $headers, Request $request, string $orgId): Response
+    public function listPolicies(ManagePoliciesHeaders $headers, Request $request, string $orgId): Response
     {
         $orgId = $this->orgId($request, $orgId, $headers);
         $policies = OrgPolicy::findByOrg($orgId);
@@ -1538,7 +1763,7 @@ final readonly class OrganizationsController
         $token = Query::first($request, 'token');
         if (! Uuid::isValid($orgId) || $token === null) {
             // The route does not match. get_policy is next: its guard comes first, then it cannot read "token" as a type.
-            app(AdminHeaders::class);
+            app(ManagePoliciesHeaders::class);
 
             throw new HttpStatus(404, 'No token or no valid organization id.');
         }
@@ -1661,7 +1886,7 @@ final readonly class OrganizationsController
     /**
      * GET /api/organizations/{org_id}/policies/{pol_type}: a disabled one when there is none.
      */
-    public function getPolicy(AdminHeaders $headers, Request $request, string $orgId, string $polType): Response
+    public function getPolicy(ManagePoliciesHeaders $headers, Request $request, string $orgId, string $polType): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $type = self::i32Parameter($request, $polType);
@@ -1681,18 +1906,26 @@ final readonly class OrganizationsController
      * PUT /api/organizations/{org_id}/policies/{pol_type}: enabling the 2FA
      * and single organization policies revokes the members they now exclude.
      */
-    public function putPolicy(AdminHeaders $headers, Request $request, string $orgId, string $polType): Response
+    public function putPolicy(ManagePoliciesHeaders $headers, Request $request, string $orgId, string $polType): Response
     {
         $orgId = Uuid::parameter($request, $orgId);
         $type = self::i32Parameter($request, $polType);
-        $policyData = Body::json($request)->object('policy');
+        $body = Body::json($request);
+        $policyData = $body->object('policy');
         $enabled = $policyData->bool('enabled');
         $data = $policyData->value('data');
+        // Sent with the organization data ownership policy.
+        $metadata = $body->optionalObject('metadata');
+        $collectionName = $metadata?->optionalString('defaultUserCollectionName');
         $orgId = $this->orgId($request, $orgId, $headers);
 
         if (! in_array($type, OrgPolicy::TYPES, true)) {
             throw ApiError::message('Invalid or unsupported policy type');
         }
+        if ($type === OrgPolicy::TYPE_PERSONAL_OWNERSHIP) {
+            self::checkDefaultUserCollectionName($collectionName);
+        }
+        PolicyData::validate($type, $data);
 
         $current = OrgPolicy::findByOrgAndType($orgId, $type);
         $currentlyEnabled = $current?->enabled === true;
@@ -1723,25 +1956,13 @@ final readonly class OrganizationsController
             self::checkFillAssistData($data, $enabled);
         }
 
-        if ($type === OrgPolicy::TYPE_TWO_FACTOR_AUTHENTICATION && $enabled) {
+        // Like in Bitwarden, only when they are turned on, not with every update of an enabled policy.
+        $newlyEnabled = $enabled && ! $currentlyEnabled;
+        if ($type === OrgPolicy::TYPE_TWO_FACTOR_AUTHENTICATION && $newlyEnabled) {
             OrgPolicy::enforceTwoFactorForOrg($orgId, $headers->user->uuid, $headers->device->atype, $headers->ip);
         }
-
-        if ($type === OrgPolicy::TYPE_SINGLE_ORG && $enabled) {
-            foreach (Membership::findByOrg($orgId) as $member) {
-                // Members below admin who joined; invited and revoked ones are checked when they try again.
-                if ($member->typeBelow(Membership::TYPE_ADMIN) && $member->status !== Membership::STATUS_INVITED
-                    && Membership::countAcceptedAndConfirmedByUser($member->user_uuid, $member->org_uuid) > 0) {
-                    if ($this->config->mailEnabled()) {
-                        $org = Organization::findByUuid($member->org_uuid) ?? throw new \LogicException("Organization {$member->org_uuid} is missing");
-                        $user = User::findByUuid($member->user_uuid) ?? throw new \LogicException("User {$member->user_uuid} is missing");
-                        Mail::sendSingleOrgRemovedFromOrg($user->email, $org->name);
-                    }
-                    self::logEvent(Event::ORGANIZATION_USER_REVOKED_SINGLE_ORGANIZATION_NON_COMPLIANCE, $member->uuid, $orgId, $headers);
-                    $member->revoke();
-                    $member->save();
-                }
-            }
+        if ($type === OrgPolicy::TYPE_SINGLE_ORG && $newlyEnabled) {
+            $this->enforceSingleOrgPolicy($orgId, $headers);
         }
 
         $data = SendControls::policyData($type, $enabled, $data);
@@ -1754,7 +1975,45 @@ final readonly class OrganizationsController
         self::logEvent(Event::POLICY_UPDATED, $policy->uuid, $orgId, $headers);
         SendControls::sync($policy);
 
+        // Also only when turned on, once the policy is stored.
+        if ($type === OrgPolicy::TYPE_PERSONAL_OWNERSHIP && $newlyEnabled) {
+            OrgCollection::createDefaultUserCollections($orgId, Membership::findByOrg($orgId), $collectionName);
+        }
+
         return Json::response($policy->toApi());
+    }
+
+    /**
+     * enforce_single_org_policy_for_org: revokes who is in another
+     * organization, except owners, admins and whoever turns the policy on.
+     * Invited and revoked members are checked when they try again.
+     *
+     * @throws ApiError
+     */
+    private function enforceSingleOrgPolicy(string $orgId, ManagePoliciesHeaders $headers): void
+    {
+        foreach (Membership::findByOrg($orgId) as $member) {
+            if (! $member->typeBelow(Membership::TYPE_ADMIN) || $member->user_uuid === $headers->user->uuid
+                || ! in_array($member->status, [Membership::STATUS_ACCEPTED, Membership::STATUS_CONFIRMED], true)
+                || Membership::countAcceptedConfirmedOrRevokedByUser($member->user_uuid, $orgId) === 0) {
+                continue;
+            }
+
+            self::logEvent(Event::ORGANIZATION_USER_REVOKED_SINGLE_ORGANIZATION_NON_COMPLIANCE, $member->uuid, $orgId, $headers);
+            $member->revoke();
+            $member->save();
+
+            // Last, and failing to send it changes nothing: a broken mail server must not keep the member in.
+            if ($this->config->mailEnabled()) {
+                $org = Organization::findByUuid($orgId) ?? throw new \LogicException("Organization {$orgId} is missing");
+                $user = User::findByUuid($member->user_uuid) ?? throw new \LogicException("User {$member->user_uuid} is missing");
+                try {
+                    Mail::sendSingleOrgRemovedFromOrg($user->email, $org->name);
+                } catch (ApiError $error) {
+                    logger()->error("Error sending the Single Organization policy removal email: {$error->debugText()}");
+                }
+            }
+        }
     }
 
     /**
@@ -1817,9 +2076,19 @@ final readonly class OrganizationsController
         $orgId = $this->orgId($request, $orgId, $headers);
         $member = $headers->membership;
 
-        $fullAccess = $member->hasFullAccess() || (Group::enabled() && GroupUser::hasFullAccessByMember($orgId, $member->uuid));
-        $allowed = $details ? $fullAccess : $fullAccess || OrgCollection::hasManageableCollectionByUser($orgId, $member->user_uuid);
+        // A group with access to all collections gives a user or Custom member those, but not the Admin Console.
+        $fullAccess = $member->hasFullAccess()
+            || (Group::enabled() && $member->atLeast(Membership::TYPE_MANAGER) && GroupUser::hasFullAccessByMember($orgId, $member->uuid));
+        $allowed = $fullAccess || ($details
+            ? $member->hasCustomPermission(CustomPermission::ManageUsers) || $member->hasCustomPermission(CustomPermission::ManageGroups)
+            // Reports and account recovery need the names.
+            : $member->hasCustomPermission(CustomPermission::AccessReports) || $member->hasCustomPermission(CustomPermission::ManageResetPassword)
+                || self::mayAssignCollectionAccess($member));
         if (! $allowed) {
+            if ($details) {
+                throw ApiError::message("You don't have permission to call this endpoint", 403, 'User does not have access');
+            }
+
             throw ApiError::message('Resource not found.', 404, 'User does not have access');
         }
 
@@ -1829,6 +2098,21 @@ final readonly class OrganizationsController
             : [];
 
         return Json::response(Json::sorted(['data' => $groups, 'object' => 'list', 'continuationToken' => null]));
+    }
+
+    /**
+     * may_assign_collection_access: whether the member may give others access
+     * to collections, and so needs to see the members and groups: by seeing or
+     * creating any collection, managing the members or groups, or by the
+     * manage option on a collection.
+     */
+    private static function mayAssignCollectionAccess(Membership $member): bool
+    {
+        return $member->canViewAllCollections()
+            || $member->hasCustomPermission(CustomPermission::CreateNewCollections)
+            || $member->hasCustomPermission(CustomPermission::ManageUsers)
+            || $member->hasCustomPermission(CustomPermission::ManageGroups)
+            || OrgCollection::findExplicitlyManageableByUser($member->org_uuid, $member->user_uuid) !== [];
     }
 
     /**
@@ -1900,12 +2184,12 @@ final readonly class OrganizationsController
     }
 
     /**
-     * Account recovery needs mail and the enabled policy; admins may only
-     * recover members up to admins, owners anyone.
+     * Account recovery needs mail and the enabled policy, and a member with no
+     * more authority than the caller.
      *
      * @throws ApiError
      */
-    private function checkResetPasswordApplicableAndPermissions(string $orgId, string $memberId, AdminHeaders $headers): void
+    private function checkResetPasswordApplicableAndPermissions(string $orgId, string $memberId, ManageResetPasswordHeaders $headers): void
     {
         $this->checkResetPasswordApplicable($orgId);
 
@@ -1915,14 +2199,27 @@ final readonly class OrganizationsController
         if (! $target->hasAcceptedInvitation()) {
             throw ApiError::message('Organization user must accept the invitation for password reset functionality');
         }
-        $allowed = match ($headers->membership->atype) {
-            Membership::TYPE_OWNER => true,
-            Membership::TYPE_ADMIN => $target->typeBelow(Membership::TYPE_OWNER),
-            default => false,
-        };
-        if (! $allowed) {
+        // Recovering an account also gives access to the user's other organizations, which takes more than a Custom
+        // role. A pending invitation does not count, or anyone could block the recovery by inviting the user.
+        if (! self::mayRecoverAccount($headers->membership, $target)
+            || ($headers->membership->atype === Membership::TYPE_CUSTOM && Membership::countAcceptedConfirmedOrRevokedByUser($target->user_uuid, $orgId) > 0)) {
             throw ApiError::message("No permission to reset this user's password");
         }
+    }
+
+    /**
+     * may_recover_account, as in Bitwarden: owners may recover everyone,
+     * admins everyone but owners, and Custom members with Manage account
+     * recovery users and those Custom members whose permissions they all have.
+     */
+    private static function mayRecoverAccount(Membership $caller, Membership $target): bool
+    {
+        return match ($caller->atype) {
+            Membership::TYPE_OWNER => true,
+            Membership::TYPE_ADMIN => $target->typeBelow(Membership::TYPE_OWNER),
+            default => $caller->hasCustomPermission(CustomPermission::ManageResetPassword)
+                && self::customMemberManages($target->atype) && $caller->hasCustomPermissionsOf($target),
+        };
     }
 
     /**
@@ -1952,9 +2249,10 @@ final readonly class OrganizationsController
             return false;
         }
 
-        // ResetPasswordDataModel { autoEnrollEnabled (alias AutoEnrollEnabled): bool }
+        // ResetPasswordDataModel { autoEnrollEnabled (alias AutoEnrollEnabled): bool, false if missing }
         [$ok, $data] = JsonValue::decode($policy->data);
-        $values = $ok && $data instanceof stdClass ? array_values(array_intersect_key(get_object_vars($data), ['autoEnrollEnabled' => true, 'AutoEnrollEnabled' => true])) : [];
+        $values = $ok && $data instanceof stdClass ? array_values(array_intersect_key(get_object_vars($data), ['autoEnrollEnabled' => true, 'AutoEnrollEnabled' => true])) : [null];
+        $values = $values === [] ? [false] : $values;
         if (count($values) !== 1 || ! is_bool($values[0])) {
             logger()->error("Failed to deserialize ResetPasswordDataModel: {$policy->data}");
 
@@ -1995,7 +2293,7 @@ final readonly class OrganizationsController
      *
      * @throws ApiError
      */
-    private function checkGroups(string $orgId, AdminHeaders $headers): void
+    private function checkGroups(string $orgId, ManageGroupsHeaders $headers): void
     {
         if ($orgId !== $headers->membership->org_uuid) {
             throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
@@ -2008,7 +2306,7 @@ final readonly class OrganizationsController
     /**
      * @throws ApiError
      */
-    private function deleteGroupImpl(string $orgId, string $groupId, AdminHeaders $headers): void
+    private function deleteGroupImpl(string $orgId, string $groupId, ManageGroupsHeaders $headers): void
     {
         $this->checkGroups($orgId, $headers);
         $group = self::findGroup($groupId, $orgId);
@@ -2028,7 +2326,7 @@ final readonly class OrganizationsController
     /**
      * GroupRequest
      *
-     * @return array{name: string, accessAll: bool, externalId: ?string, collections: list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, users: list<string>}
+     * @return array{name: string, accessAll: ?bool, externalId: ?string, collections: list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, users: list<string>}
      *
      * @throws HttpStatus
      */
@@ -2036,7 +2334,7 @@ final readonly class OrganizationsController
     {
         return [
             'name' => $body->string('name'),
-            'accessAll' => $body->defaultBool('accessAll'),
+            'accessAll' => $body->optionalBool('accessAll'),
             'externalId' => $body->optionalString('externalId'),
             'collections' => array_map(self::collectionAccessData(...), $body->objectList('collections')),
             'users' => $body->stringList('users'),
@@ -2052,12 +2350,9 @@ final readonly class OrganizationsController
      */
     private static function validateGroupRequest(string $orgId, array $data): void
     {
-        $collections = OrgCollection::findByOrganization($orgId)->pluck('uuid')->all();
-        self::checkListLength($data['collections'], static fn (): int => count($collections), 'Invalid collection', 'collections');
-        foreach ($data['collections'] as $collection) {
-            if (! in_array($collection['id'], $collections, true)) {
-                throw ApiError::message('Invalid collection', logMessage: 'Collection '.EscapeDebug::of($collection['id'])." does not belong to organization {$orgId}!");
-            }
+        $requested = self::checkOrgCollections($orgId, $data['collections']);
+        if (array_any($requested, static fn (OrgCollection $collection): bool => $collection->isDefaultUserCollection())) {
+            throw ApiError::message('You cannot modify group access for collections with the type as DefaultUserCollection.');
         }
 
         $members = Membership::findByOrg($orgId)->pluck('uuid')->all();
@@ -2070,22 +2365,55 @@ final readonly class OrganizationsController
     }
 
     /**
-     * add_update_group: saves the group with its collections and members.
+     * The collections an access list names, which must be the organization's.
+     *
+     * @param  list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>  $accesses
+     * @return array<string, OrgCollection>
+     *
+     * @throws ApiError
+     */
+    private static function checkOrgCollections(string $orgId, array $accesses): array
+    {
+        $collections = [];
+        foreach ($accesses === [] ? [] : OrgCollection::findByOrganization($orgId) as $collection) {
+            $collections[$collection->uuid] = $collection;
+        }
+        self::checkListLength($accesses, static fn (): int => count($collections), 'Invalid collection', 'collections');
+
+        $named = [];
+        foreach ($accesses as ['id' => $id]) {
+            $named[$id] = $collections[$id]
+                ?? throw ApiError::message('Invalid collection', logMessage: 'Collection '.EscapeDebug::of($id)." does not belong to organization {$orgId}!");
+        }
+
+        return $named;
+    }
+
+    /**
+     * add_update_group: saves the group with its collections and members. They
+     * are removed and added again row by row: a failure must not leave the
+     * group half replaced.
      *
      * @param  array{collections: list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, users: list<string>}  $data
      * @return array<string, mixed>
      *
      * @throws ApiError
      */
-    private static function addUpdateGroup(Group $group, array $data, string $orgId, AdminHeaders $headers): array
+    private static function addUpdateGroup(Group $group, array $data, string $orgId, ManageGroupsHeaders $headers): array
     {
-        $group->save();
+        Transaction::run(static function () use ($group, $data, $orgId): void {
+            $group->save();
+            CollectionGroup::deleteAllByGroup($group->uuid, $orgId);
+            GroupUser::deleteAllByGroup($group->uuid, $orgId);
 
-        foreach ($data['collections'] as $collection) {
-            (new CollectionGroup($collection['id'], $group->uuid, $collection['readOnly'], $collection['hidePasswords'], $collection['manage']))->save($orgId);
-        }
+            foreach ($data['collections'] as $collection) {
+                (new CollectionGroup($collection['id'], $group->uuid, $collection['readOnly'], $collection['hidePasswords'], $collection['manage']))->save($orgId);
+            }
+            foreach ($data['users'] as $memberId) {
+                (new GroupUser($group->uuid, $memberId))->save();
+            }
+        });
         foreach ($data['users'] as $memberId) {
-            (new GroupUser($group->uuid, $memberId))->save();
             self::logEvent(Event::ORGANIZATION_USER_UPDATED_GROUPS, $memberId, $orgId, $headers);
         }
 
@@ -2122,6 +2450,9 @@ final readonly class OrganizationsController
     {
         $collection = OrgCollection::findByUuidAndOrg($collectionId, $orgId)
             ?? throw ApiError::message('Collection not found', logMessage: 'Collection does not exist or does not belong to this organization');
+        if ($collection->isDefaultUserCollection()) {
+            throw ApiError::message('You cannot delete a collection with the type as DefaultUserCollection.');
+        }
         self::logEvent(Event::COLLECTION_DELETED, $collection->uuid, $orgId, $headers);
         $collection->deleteCollection();
     }
@@ -2156,11 +2487,14 @@ final readonly class OrganizationsController
     }
 
     /**
-     * organizations::confirm_invite_impl: the member gets the organization key.
+     * organizations::confirm_invite_impl: the member gets the organization
+     * key, and its My Items if the organization data ownership policy is on.
+     * As in Bitwarden, everyone who manages the members may confirm them,
+     * whatever their role: the invitation decided on it.
      *
      * @throws ApiError
      */
-    private function confirm(string $orgId, string $memberId, string $key, AdminHeaders $headers): void
+    private function confirm(string $orgId, string $memberId, string $key, ?string $collectionName, ManageUsersHeaders $headers): void
     {
         if ($orgId !== $headers->membership->org_uuid) {
             throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
@@ -2170,9 +2504,6 @@ final readonly class OrganizationsController
         }
 
         $member = Membership::findByUuidAndOrg($memberId, $orgId) ?? throw ApiError::message("The specified user isn't a member of the organization");
-        if ($member->atype !== Membership::TYPE_USER && $headers->membership->atype !== Membership::TYPE_OWNER) {
-            throw ApiError::message('Only Owners can confirm Managers, Admins or Owners');
-        }
         if ($member->status !== Membership::STATUS_ACCEPTED) {
             throw ApiError::message('User in invalid state');
         }
@@ -2190,6 +2521,9 @@ final readonly class OrganizationsController
 
         try {
             $member->save();
+            // Only once the member is stored as confirmed: a concurrent change of the policy then either finds it
+            // confirmed, or this finds the policy enabled.
+            OrgCollection::createDefaultUserCollection($member, $collectionName);
         } finally {
             $user = User::findByUuid($member->user_uuid);
             if ($user !== null) {
@@ -2203,15 +2537,17 @@ final readonly class OrganizationsController
      *
      * @throws ApiError
      */
-    private function removeMember(string $orgId, string $memberId, AdminHeaders $headers): void
+    private function removeMember(string $orgId, string $memberId, ManageUsersHeaders $headers): void
     {
         if ($orgId !== $headers->membership->org_uuid) {
             throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
         }
         $member = Membership::findByUuidAndOrg($memberId, $orgId) ?? throw ApiError::message("User to delete isn't member of the organization");
-        if ($member->atype !== Membership::TYPE_USER && $headers->membership->atype !== Membership::TYPE_OWNER) {
-            throw ApiError::message('Only Owners can delete Admins or Owners');
+        // Leaving is a route of its own.
+        if ($member->user_uuid === $headers->user->uuid) {
+            throw ApiError::message('You cannot remove yourself');
         }
+        self::checkRoleManageable($headers->membership, $member->atype);
         if ($member->atype === Membership::TYPE_OWNER && $member->status === Membership::STATUS_CONFIRMED
             && Membership::countConfirmedByOrgAndType($orgId, Membership::TYPE_OWNER) <= 1) {
             throw ApiError::message("Can't delete the last owner");
@@ -2236,7 +2572,7 @@ final readonly class OrganizationsController
      *
      * @throws ApiError
      */
-    private function revoke(string $orgId, string $memberId, AdminHeaders $headers): void
+    private function revoke(string $orgId, string $memberId, ManageUsersHeaders $headers): void
     {
         if ($orgId !== $headers->membership->org_uuid) {
             throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
@@ -2251,6 +2587,9 @@ final readonly class OrganizationsController
         if ($member->atype === Membership::TYPE_OWNER && $headers->membership->atype !== Membership::TYPE_OWNER) {
             throw ApiError::message('Only owners can revoke other owners');
         }
+        if ($headers->membership->atype === Membership::TYPE_CUSTOM && ! self::customMemberManages($member->atype)) {
+            throw ApiError::message('You can only manage Users and Custom members');
+        }
         if ($member->atype === Membership::TYPE_OWNER && Membership::countConfirmedByOrgAndType($orgId, Membership::TYPE_OWNER) <= 1) {
             throw ApiError::message('Organization must have at least one confirmed owner');
         }
@@ -2261,17 +2600,17 @@ final readonly class OrganizationsController
     }
 
     /**
-     * organizations::restore_member_impl. Invited members count as active.
+     * organizations::restore_member_impl
      *
      * @throws ApiError
      */
-    private function restore(string $orgId, string $memberId, AdminHeaders $headers): void
+    private function restore(string $orgId, string $memberId, ?string $collectionName, ManageUsersHeaders $headers): void
     {
         if ($orgId !== $headers->membership->org_uuid) {
             throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
         }
         $member = Membership::findByUuidAndOrg($memberId, $orgId) ?? throw ApiError::message('User not found in organization');
-        if ($member->status >= Membership::STATUS_ACCEPTED) {
+        if ($member->status >= Membership::STATUS_INVITED) {
             throw ApiError::message('User is already active');
         }
         if ($member->user_uuid === $headers->user->uuid) {
@@ -2280,25 +2619,171 @@ final readonly class OrganizationsController
         if ($member->atype === Membership::TYPE_OWNER && $headers->membership->atype !== Membership::TYPE_OWNER) {
             throw ApiError::message('Only owners can restore other owners');
         }
+        if ($headers->membership->atype === Membership::TYPE_CUSTOM && ! self::customMemberManages($member->atype)) {
+            throw ApiError::message('You can only manage Users and Custom members');
+        }
 
         $member->restore();
         // With the restored status.
         OrgPolicy::checkUserAllowed($member, 'restore');
         $member->save();
         self::logEvent(Event::ORGANIZATION_USER_RESTORED, $member->uuid, $orgId, $headers);
+        // Only once the restore is stored, see confirm().
+        OrgCollection::createDefaultUserCollection($member, $collectionName);
     }
 
     /**
-     * FullCollectionData: name, group and member accesses, external id.
+     * custom_member_manages: with Manage users, a Custom member manages users and Custom members only.
+     */
+    private static function customMemberManages(int $type): bool
+    {
+        return $type === Membership::TYPE_USER || $type === Membership::TYPE_CUSTOM;
+    }
+
+    /**
+     * check_role_manageable, as in Bitwarden: owners manage every role, admins
+     * every role but owner.
      *
-     * @return array{string, list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, ?string}
+     * @throws ApiError
+     */
+    private static function checkRoleManageable(Membership $caller, int $type): void
+    {
+        $allowed = match ($caller->atype) {
+            Membership::TYPE_OWNER => true,
+            Membership::TYPE_ADMIN => $type !== Membership::TYPE_OWNER,
+            Membership::TYPE_CUSTOM => self::customMemberManages($type),
+            default => false,
+        };
+        if (! $allowed) {
+            throw ApiError::message($type === Membership::TYPE_OWNER ? 'Only Owners can manage Owners' : 'You can only manage Users and Custom members');
+        }
+    }
+
+    /**
+     * What InviteData and EditUserData have in common.
+     *
+     * @return array{type: string, permissions: array<string, mixed>, collections: list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, groups: list<string>}
+     *
+     * @throws HttpStatus
+     */
+    private static function memberData(Fields $body): array
+    {
+        return [
+            'type' => self::rawType($body),
+            'permissions' => self::permissions($body),
+            'collections' => $body->value('collections') === null ? [] : array_map(self::collectionAccessData(...), $body->objectList('collections')),
+            'groups' => $body->value('groups') === null ? [] : $body->stringList('groups'),
+        ];
+    }
+
+    /**
+     * check_member_grants: the caller only grants a role it may manage and
+     * permissions it has itself, and the collections and groups are the
+     * organization's.
+     *
+     * @param  ?Membership  $member  The edited member, null for an invitation
+     * @param  array{type: string, permissions: array<string, mixed>, collections: list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, groups: list<string>}  $data
+     * @return array{int, bool, list<CustomPermission>|null, list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>} The role, whether it has access to all collections, the permissions of a Custom role, and the collections
+     *
+     * @throws ApiError
+     */
+    private static function checkMemberGrants(ManageUsersHeaders $headers, ?Membership $member, array $data): array
+    {
+        $caller = $headers->membership;
+        $requested = Membership::typeFromString($data['type']) ?? throw ApiError::message('Invalid type');
+        $permissions = $requested === Membership::TYPE_CUSTOM && Membership::customRolesEnabled() ? CustomPermission::requested($data['permissions']) : null;
+        $type = Membership::requestedType($requested, $member, $permissions);
+        self::checkRoleManageable($caller, $type);
+        if ($caller->atype === Membership::TYPE_CUSTOM && ! array_all($permissions ?? [], $caller->hasCustomPermission(...))) {
+            throw ApiError::message('Custom users can only grant the same custom permissions that they have');
+        }
+
+        // My Items are no member's to give. They are refused like the collection of another organization, except in an
+        // edit, as the clients send back those the member has; it keeps its own either way.
+        $named = self::checkOrgCollections($caller->org_uuid, $data['collections']);
+        $collections = [];
+        foreach ($data['collections'] as $collection) {
+            if (! $named[$collection['id']]->isDefaultUserCollection()) {
+                $collections[] = $collection;
+            } elseif ($member === null) {
+                throw ApiError::message('Invalid collection', logMessage: "Collection {$collection['id']} is a member's My Items");
+            }
+        }
+        self::checkOrgGroups($caller->org_uuid, $data['groups']);
+
+        return [$type, self::accessAll($type, $data['type'], $data['permissions']), $permissions, $collections];
+    }
+
+    /**
+     * @param  list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>  $collections
+     * @param  list<string>  $groups
+     *
+     * @throws ApiError
+     */
+    private static function saveMemberAccess(Membership $member, array $collections, array $groups): void
+    {
+        foreach ($collections as $collection) {
+            CollectionUser::save($member->user_uuid, $collection['id'], $collection['readOnly'], $collection['hidePasswords'], $collection['manage']);
+        }
+        foreach ($groups as $group) {
+            (new GroupUser($group, $member->uuid))->save();
+        }
+    }
+
+    /**
+     * The encrypted name for a member's My Items, which the clients send when
+     * they confirm or restore one, or demote one from owner or admin.
+     *
+     * @throws ApiError|HttpStatus
+     */
+    private static function defaultUserCollectionName(Fields $body): ?string
+    {
+        $name = $body->optionalString('defaultUserCollectionName');
+        self::checkDefaultUserCollectionName($name);
+
+        return $name;
+    }
+
+    /**
+     * check_default_user_collection_name: it cannot be renamed afterwards.
+     *
+     * @throws ApiError
+     */
+    private static function checkDefaultUserCollectionName(?string $name): void
+    {
+        if ($name === null) {
+            return;
+        }
+        if (strlen($name) > 1000) {
+            throw ApiError::message('The field DefaultUserCollectionName exceeds the maximum encrypted value length of 1000 characters.');
+        }
+        if (! EncString::isValid($name)) {
+            throw ApiError::message('DefaultUserCollectionName is not a valid encrypted string.');
+        }
+    }
+
+    /**
+     * The organization's shared collections, without the members' My Items.
+     *
+     * @return list<OrgCollection>
+     */
+    private static function sharedCollections(string $orgId): array
+    {
+        return array_values(OrgCollection::findByOrganization($orgId)->reject(static fn (OrgCollection $collection): bool => $collection->isDefaultUserCollection())->all());
+    }
+
+    /**
+     * FullCollectionData: name, group and member accesses, external id. The
+     * clients send no name to update former My Items.
+     *
+     * @return array{?string, list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>, ?string}
      *
      * @throws HttpStatus
      */
     private static function fullCollectionData(Fields $body): array
     {
         return [
-            $body->string('name'),
+            $body->optionalString('name'),
             array_map(self::collectionAccessData(...), $body->objectList('groups')),
             array_map(self::collectionAccessData(...), $body->objectList('users')),
             $body->optionalString('externalId'),
@@ -2350,11 +2835,21 @@ final readonly class OrganizationsController
      */
     private static function validateGroups(string $orgId, array $groups): void
     {
-        $orgGroups = self::groupIds($orgId);
+        self::checkOrgGroups($orgId, array_column($groups, 'id'));
+    }
+
+    /**
+     * @param  list<string>  $groups
+     *
+     * @throws ApiError
+     */
+    private static function checkOrgGroups(string $orgId, array $groups): void
+    {
+        $orgGroups = $groups === [] ? [] : self::groupIds($orgId);
         self::checkListLength($groups, static fn (): int => count($orgGroups), 'Invalid group', 'groups');
         foreach ($groups as $group) {
-            if (! in_array($group['id'], $orgGroups, true)) {
-                throw ApiError::message('Invalid group', logMessage: 'Group '.EscapeDebug::of($group['id'])." does not belong to organization {$orgId}!");
+            if (! in_array($group, $orgGroups, true)) {
+                throw ApiError::message('Invalid group', logMessage: 'Group '.EscapeDebug::of($group)." does not belong to organization {$orgId}!");
             }
         }
     }
@@ -2375,21 +2870,6 @@ final readonly class OrganizationsController
         if ($list !== [] && count($list) > $existing()) {
             throw ApiError::message($message, logMessage: "The request names more {$what} than the organization has");
         }
-    }
-
-    /**
-     * Replaces the group and member accesses of a collection.
-     *
-     * @param  list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>  $groups
-     * @param  list<array{id: string, readOnly: bool, hidePasswords: bool, manage: bool}>  $users
-     *
-     * @throws ApiError
-     */
-    private static function replaceCollectionAccess(string $orgId, string $collectionId, array $groups, array $users): void
-    {
-        CollectionGroup::deleteAllByCollection($collectionId, $orgId);
-        CollectionUser::deleteAllByCollection($collectionId);
-        self::saveCollectionAccess($orgId, $collectionId, $groups, $users);
     }
 
     /**
@@ -2433,15 +2913,6 @@ final readonly class OrganizationsController
     private static function groupIds(string $orgId): array
     {
         return array_values(Group::findByOrganization($orgId)->map(static fn (Group $group): string => $group->uuid)->all());
-    }
-
-    /**
-     * @throws ApiError
-     */
-    private static function addToGroup(string $orgId, string $groupId, string $memberId): void
-    {
-        Group::findByUuidAndOrg($groupId, $orgId) ?? throw ApiError::message('Group not found in Organization');
-        (new GroupUser($groupId, $memberId))->save();
     }
 
     /**
@@ -2495,18 +2966,35 @@ final readonly class OrganizationsController
     }
 
     /**
-     * Admins and owners have access to all; so does a custom user whose three
-     * collection permissions are all set.
+     * Admins and owners have access to all. The clients show a Manager as a
+     * Custom member: one whose three collection permissions are all set has
+     * access to all, too.
      *
      * @param  array<string, mixed>  $permissions
      */
     private static function accessAll(int $type, string $rawType, array $permissions): bool
     {
         return Membership::typeAtLeast($type, Membership::TYPE_ADMIN)
-            || ($rawType === '4'
+            || ($type === Membership::TYPE_MANAGER && $rawType === '4'
                 && ($permissions['editAnyCollection'] ?? null) === true
                 && ($permissions['deleteAnyCollection'] ?? null) === true
                 && ($permissions['createNewCollections'] ?? null) === true);
+    }
+
+    /**
+     * A bool query field that defaults to false; of repeated values the first counts.
+     *
+     * @throws HttpStatus
+     */
+    private static function queryBool(Request $request, string $name): bool
+    {
+        $value = Query::first($request, $name);
+
+        return match ($value === null ? null : strtolower($value)) {
+            null, 'off', 'false', 'no' => false,
+            '', 'on', 'true', 'yes' => true,
+            default => throw new HttpStatus(404, 'Query field is not a bool.'),
+        };
     }
 
     /**

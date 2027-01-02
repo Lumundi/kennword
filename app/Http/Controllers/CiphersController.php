@@ -7,6 +7,7 @@ use App\Auth\Headers;
 use App\Auth\OwnerHeaders;
 use App\Auth\UserDecryption;
 use App\Config\Config;
+use App\Database\Transaction;
 use App\Http\ApiError;
 use App\Http\Data\Body;
 use App\Http\Data\CipherData;
@@ -18,12 +19,15 @@ use App\Http\Data\UploadData;
 use App\Http\EmptyResponse;
 use App\Http\HttpStatus;
 use App\Http\Json;
+use App\Models\AccessRank;
 use App\Models\Archive;
 use App\Models\Attachment;
 use App\Models\Cipher;
+use App\Models\CipherAccessScope;
 use App\Models\CollectionCipher;
 use App\Models\CollectionGroup;
 use App\Models\CollectionUser;
+use App\Models\CustomPermission;
 use App\Models\Event;
 use App\Models\Favorite;
 use App\Models\Folder;
@@ -42,7 +46,6 @@ use App\Support\ItemLimits;
 use App\Support\UpdateType;
 use App\Support\Uuid;
 use DateTimeImmutable;
-use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
@@ -116,17 +119,68 @@ final readonly class CiphersController
     }
 
     /**
-     * GET /api/ciphers/{cipher_id}, also as /admin and /details.
+     * GET /api/ciphers/{cipher_id}, also as /details.
      */
     public function getCipher(Headers $headers, Request $request, string $cipherId): Response
     {
-        $cipher = Cipher::findByUuid(Uuid::parameter($request, $cipherId)) ?? throw ApiError::message("Cipher doesn't exist");
+        return $this->cipherResponse($headers, Uuid::parameter($request, $cipherId), CipherAccessScope::User);
+    }
 
-        if (! $cipher->isAccessibleToUser($headers->user->uuid)) {
+    /**
+     * GET /api/ciphers/{cipher_id}/admin
+     */
+    public function getCipherAdmin(Headers $headers, Request $request, string $cipherId): Response
+    {
+        return $this->cipherResponse($headers, Uuid::parameter($request, $cipherId), CipherAccessScope::OrganizationAdmin);
+    }
+
+    /**
+     * ciphers::get_cipher_impl
+     *
+     * @throws ApiError
+     */
+    private function cipherResponse(Headers $headers, string $cipherId, CipherAccessScope $scope): Response
+    {
+        $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
+        if (! $cipher->isAccessibleToUser($headers->user->uuid, $scope)) {
             throw ApiError::message('Cipher is not owned by user');
         }
 
-        return Json::response($cipher->toApi($headers->host, $headers->user->uuid));
+        return Json::response(self::cipherJson($cipher, $headers, $scope));
+    }
+
+    /**
+     * ciphers::cipher_json_for_scope: the cipher as a route with this access
+     * answers it. The administrative ones also list the members' My Items it
+     * is in, for members with authority over all ciphers, who do not see them
+     * otherwise.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws ApiError
+     */
+    private static function cipherJson(Cipher $cipher, Headers $headers, CipherAccessScope $scope, bool $organizationView = false): array
+    {
+        $json = $cipher->toApi($headers->host, $headers->user->uuid, organizationView: $organizationView, scope: $scope);
+        if ($scope === CipherAccessScope::OrganizationAdmin && is_array($json['collectionIds'])
+            && self::scopeForMember($cipher, $headers->user->uuid) === CipherAccessScope::OrganizationAdmin) {
+            $json['collectionIds'] = [...$json['collectionIds'], ...array_filter(
+                CollectionCipher::findMyItemsOfCipher($cipher->uuid),
+                static fn (string $collectionId): bool => ! in_array($collectionId, $json['collectionIds'], true),
+            )];
+        }
+
+        return $json;
+    }
+
+    /**
+     * ciphers::cipher_scope_for_member: the access for a route that does not tell which one it is.
+     */
+    private static function scopeForMember(Cipher $cipher, string $userUuid): CipherAccessScope
+    {
+        return $cipher->organization_uuid === null
+            ? CipherAccessScope::User
+            : CipherAccessScope::forMember(Membership::findConfirmedByUserAndOrg($userUuid, $cipher->organization_uuid));
     }
 
     /**
@@ -148,10 +202,29 @@ final readonly class CiphersController
     }
 
     /**
-     * POST /api/ciphers/create, also POST /api/ciphers/admin: a new cipher of
-     * the user or an organization, or a clone.
+     * POST /api/ciphers/create: a new cipher of the user or an organization, or
+     * a clone.
      */
     public function postCiphersCreate(Headers $headers, Request $request): Response
+    {
+        return $this->createCipher($headers, $request, CipherAccessScope::User);
+    }
+
+    /**
+     * POST /api/ciphers/admin: a clone in the Admin Console, for members who
+     * may edit any collection.
+     */
+    public function postCiphersAdmin(Headers $headers, Request $request): Response
+    {
+        return $this->createCipher($headers, $request, CipherAccessScope::OrganizationAdmin);
+    }
+
+    /**
+     * ciphers::post_ciphers_create_impl
+     *
+     * @throws ApiError|HttpStatus
+     */
+    private function createCipher(Headers $headers, Request $request, CipherAccessScope $scope): Response
     {
         $body = Body::json($request);
         $data = CipherData::fromFields($body->object('cipher', 'Cipher'));
@@ -159,23 +232,21 @@ final readonly class CiphersController
         self::checkCollectionCount($collectionIds);
 
         $data->checkEncryptedBy($headers->user, $data->organizationId !== null);
-        // Checked here too, or an empty cipher would be saved below.
         $this->enforcePersonalOwnershipPolicy($data, $headers);
+
+        if ($scope === CipherAccessScope::OrganizationAdmin) {
+            $orgId = $data->organizationId ?? throw ApiError::message('Cipher is not owned by an organization');
+            if (Membership::findConfirmedByUserAndOrg($headers->user->uuid, $orgId)?->canEditAnyCollection() !== true) {
+                throw ApiError::message('Cipher is not write accessible');
+            }
+        }
 
         $cipher = Cipher::new($data->type);
         $cipher->user_uuid = $headers->user->uuid;
-        $cipher->save();
-
         // Clones carry the revision of the original; a new cipher has none to compare.
         $data->lastKnownRevisionDate = null;
 
-        try {
-            return Json::response($this->shareCipherByUuid($cipher->uuid, $data, $collectionIds, $headers));
-        } catch (ApiError|QueryException $error) {
-            $cipher->deleteCipher();
-
-            throw $error;
-        }
+        return Json::response($this->shareCipher($cipher, $data, $collectionIds, $headers, $scope));
     }
 
     /**
@@ -199,7 +270,35 @@ final readonly class CiphersController
         $this->enforcePersonalOwnershipPolicy(null, $headers);
         $this->validateCipherData($ciphers);
 
-        $userUuid = $headers->user->uuid;
+        $folderOfCipher = self::importFolders($folders, $relations, $headers->user->uuid);
+
+        foreach ($ciphers as $index => $data) {
+            $data->folderId = $folderOfCipher[$index] ?? null;
+            // A personal import always creates personal ciphers, the organization ID is ignored instead of rejected
+            $data->organizationId = null;
+            $cipher = Cipher::new($data->type);
+            $this->updateCipherFromData($cipher, $data, $headers, UpdateType::None);
+        }
+
+        $user = $headers->user;
+        $user->updateRevision();
+        $this->nt->sendUserUpdate(UpdateType::SyncVault, $user, $headers->device->push_uuid);
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * ciphers::import_folders: creates the imported folders the user does not
+     * have yet. A cipher is in one folder at most; the last relation wins.
+     *
+     * @param  list<array{string, ?string}>  $folders  Name and id
+     * @param  list<array{int, int}>  $relations  Index of the cipher and of the folder
+     * @return array<int, string> The folder of each cipher, by its index
+     *
+     * @throws ApiError
+     */
+    public static function importFolders(array $folders, array $relations, string $userUuid): array
+    {
         $existing = Folder::findByUser($userUuid)->pluck('uuid')->all();
         $folderIds = [];
         foreach ($folders as [$name, $id]) {
@@ -212,25 +311,14 @@ final readonly class CiphersController
             }
         }
 
-        // A cipher is in one folder at most; the last relation wins.
         $folderOfCipher = [];
         foreach ($relations as [$cipherIndex, $folderIndex]) {
-            $folderOfCipher[$cipherIndex] = $folderIndex;
+            if (isset($folderIds[$folderIndex])) {
+                $folderOfCipher[$cipherIndex] = $folderIds[$folderIndex];
+            }
         }
 
-        foreach ($ciphers as $index => $data) {
-            $data->folderId = isset($folderOfCipher[$index]) ? ($folderIds[$folderOfCipher[$index]] ?? null) : null;
-            // A personal import always creates personal ciphers, the organization ID is ignored instead of rejected
-            $data->organizationId = null;
-            $cipher = Cipher::new($data->type);
-            $this->updateCipherFromData($cipher, $data, $headers, UpdateType::None);
-        }
-
-        $user = $headers->user;
-        $user->updateRevision();
-        $this->nt->sendUserUpdate(UpdateType::SyncVault, $user, $headers->device->push_uuid);
-
-        return new EmptyResponse;
+        return $folderOfCipher;
     }
 
     /**
@@ -258,7 +346,7 @@ final readonly class CiphersController
         }
         $data->checkEncryptedFor($headers->user->uuid);
 
-        return Json::response($this->shareCipherByUuid($cipherId, $data, $collectionIds, $headers));
+        return Json::response($this->shareCipher($cipherId, $data, $collectionIds, $headers));
     }
 
     /**
@@ -303,7 +391,7 @@ final readonly class CiphersController
         $responses = [];
         foreach ($ciphers as $data) {
             $id = $data->id ?? throw ApiError::message('Request missing ids field');
-            $response = $this->shareCipherByUuid($id, $data, $collectionIds, $headers, UpdateType::None);
+            $response = $this->shareCipher($id, $data, $collectionIds, $headers, override: UpdateType::None);
             // Like upstream's VisibleToClient: not if sharing took the user's access away.
             if (Cipher::findByUuid($id)?->isAccessibleToUser($headers->user->uuid) === true) {
                 $responses[] = self::cipherMini($response);
@@ -322,9 +410,17 @@ final readonly class CiphersController
      */
     public function putCollectionsUpdate(Headers $headers, Request $request, string $cipherId): Response
     {
-        $cipher = $this->updateCollections($headers, $request, $cipherId, admin: false);
+        return Json::response($this->updateCollectionsOrFail($headers, $request, $cipherId, self::collectionIds($request)));
+    }
 
-        return Json::response($cipher->toApi($headers->host, $headers->user->uuid));
+    /**
+     * PUT /api/ciphers/{cipher_id}/shared-folders: collections as Bitwarden
+     * calls them now. These routes only exist as PUT; the older ones stay for
+     * older clients.
+     */
+    public function putSharedFoldersUpdate(Headers $headers, Request $request, string $cipherId): Response
+    {
+        return Json::response(self::withSharedFolderIds($this->updateCollectionsOrFail($headers, $request, $cipherId, self::sharedFolderIds($request))));
     }
 
     /**
@@ -332,9 +428,23 @@ final readonly class CiphersController
      */
     public function putCollections2Update(Headers $headers, Request $request, string $cipherId): Response
     {
-        $cipher = $this->updateCollections($headers, $request, $cipherId, admin: false);
+        $cipher = $this->updateCollections($headers, $request, $cipherId, self::collectionIds($request), CipherAccessScope::User);
 
-        return Json::response(Json::sorted(['object' => 'optionalCipherDetails', 'unavailable' => false, 'cipher' => $cipher->toApi($headers->host, $headers->user->uuid)]));
+        return Json::response(Json::sorted(['object' => 'optionalCipherDetails', 'unavailable' => $cipher === null, 'cipher' => $cipher]));
+    }
+
+    /**
+     * PUT /api/ciphers/{cipher_id}/shared-folders_v2
+     */
+    public function putSharedFolders2Update(Headers $headers, Request $request, string $cipherId): Response
+    {
+        $cipher = $this->updateCollections($headers, $request, $cipherId, self::sharedFolderIds($request), CipherAccessScope::User);
+
+        return Json::response(Json::sorted([
+            'object' => 'optionalCipherDetails',
+            'unavailable' => $cipher === null,
+            'cipher' => $cipher === null ? null : self::withSharedFolderIds($cipher),
+        ]));
     }
 
     /**
@@ -344,9 +454,53 @@ final readonly class CiphersController
      */
     public function putCollectionsAdmin(Headers $headers, Request $request, string $cipherId): Response
     {
-        $cipher = $this->updateCollections($headers, $request, $cipherId, admin: true);
+        return Json::response($this->updateCollections($headers, $request, $cipherId, self::collectionIds($request), CipherAccessScope::OrganizationAdmin));
+    }
 
-        return Json::response($cipher->toApi($headers->host, $headers->user->uuid, organizationView: true));
+    /**
+     * PUT /api/ciphers/{cipher_id}/shared-folders-admin
+     */
+    public function putSharedFoldersAdmin(Headers $headers, Request $request, string $cipherId): Response
+    {
+        $cipher = $this->updateCollections($headers, $request, $cipherId, self::sharedFolderIds($request), CipherAccessScope::OrganizationAdmin);
+
+        return Json::response($cipher === null ? null : self::withSharedFolderIds($cipher));
+    }
+
+    /**
+     * CollectionsAdminData
+     *
+     * @return list<string>
+     *
+     * @throws HttpStatus
+     */
+    private static function collectionIds(Request $request): array
+    {
+        return Body::json($request)->stringList('collectionIds', 'CollectionIds');
+    }
+
+    /**
+     * SharedFoldersData
+     *
+     * @return list<string>
+     *
+     * @throws HttpStatus
+     */
+    private static function sharedFolderIds(Request $request): array
+    {
+        return Body::json($request)->stringList('sharedFolderIds', 'SharedFolderIds');
+    }
+
+    /**
+     * ciphers::add_shared_folder_ids: Bitwarden answers sharedFolderIds
+     * instead of collectionIds, but its SDK still reads the latter.
+     *
+     * @param  array<string, mixed>  $cipher
+     * @return array<string, mixed>
+     */
+    private static function withSharedFolderIds(array $cipher): array
+    {
+        return Json::sorted([...$cipher, 'sharedFolderIds' => $cipher['collectionIds'] ?? []]);
     }
 
     /**
@@ -356,7 +510,7 @@ final readonly class CiphersController
     {
         $cipherId = Uuid::parameter($request, $cipherId);
 
-        return $this->updateCipher($headers, $cipherId, CipherData::fromFields(Body::json($request)));
+        return $this->updateCipher($headers, $cipherId, CipherData::fromFields(Body::json($request)), CipherAccessScope::User);
     }
 
     /**
@@ -372,18 +526,18 @@ final readonly class CiphersController
             throw ApiError::message('Resource not found.', 404, 'Cipher is not an organization cipher');
         }
 
-        return $this->updateCipher($headers, $cipherId, $data);
+        return $this->updateCipher($headers, $cipherId, $data, CipherAccessScope::OrganizationAdmin);
     }
 
     /**
-     * ciphers::put_cipher
+     * ciphers::put_cipher_impl
      *
      * @throws ApiError
      */
-    private function updateCipher(Headers $headers, string $cipherId, CipherData $data): Response
+    private function updateCipher(Headers $headers, string $cipherId, CipherData $data, CipherAccessScope $scope): Response
     {
         $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid, $scope)) {
             throw ApiError::message('Cipher is not write accessible');
         }
         // Against the cipher as it is rather than the organization the client claims.
@@ -396,7 +550,7 @@ final readonly class CiphersController
 
         $this->updateCipherFromData($cipher, $data, $headers, UpdateType::SyncCipherUpdate);
 
-        return Json::response($cipher->toApi($headers->host, $headers->user->uuid));
+        return Json::response(self::cipherJson($cipher, $headers, $scope));
     }
 
     /**
@@ -442,10 +596,9 @@ final readonly class CiphersController
     }
 
     /**
-     * GET /api/ciphers/{cipher_id}/attachment/{attachment_id}/admin: as above
-     * for the ciphers of an organization, 404 where the web vault falls back
-     * to the URL of the listing, which does not download. Members who can
-     * open the cipher themselves get the URL too.
+     * GET /api/ciphers/{cipher_id}/attachment/{attachment_id}/admin: for
+     * members who may edit every cipher of the organization, or open this one
+     * themselves.
      */
     public function getAttachmentAdmin(Headers $headers, Request $request, string $cipherId, string $attachmentId): Response
     {
@@ -456,8 +609,9 @@ final readonly class CiphersController
         if ($cipher->organization_uuid === null) {
             throw ApiError::message('Cipher is not owned by an organization', 404);
         }
-        // Owners and admins reach every cipher of their organization this way.
-        if (! $cipher->isAccessibleToUser($headers->user->uuid)) {
+        $isAdmin = self::scopeForMember($cipher, $headers->user->uuid) === CipherAccessScope::OrganizationAdmin
+            && $cipher->isWriteAccessibleToUser($headers->user->uuid, CipherAccessScope::OrganizationAdmin);
+        if (! $isAdmin && ! $cipher->isAccessibleToUser($headers->user->uuid)) {
             throw ApiError::message('Cipher is not accessible', 404);
         }
 
@@ -485,10 +639,10 @@ final readonly class CiphersController
         $key = $body->string('key');
         $fileName = $body->string('fileName');
         $fileSize = NumberOrString::optional($body, 'fileSize') ?? throw new HttpStatus(422, 'Missing field `fileSize`.');
-        $adminRequest = $body->optionalBool('adminRequest');
+        $scope = CipherAccessScope::requested($body->optionalBool('adminRequest'));
 
         $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid, $scope)) {
             throw ApiError::message('Cipher is not write accessible');
         }
 
@@ -516,7 +670,7 @@ final readonly class CiphersController
             'url' => "/ciphers/{$cipher->uuid}/attachment/{$attachmentId}",
             // FileUploadType::Direct: to this server, not to Azure.
             'fileUploadType' => 0,
-            ($adminRequest === true ? 'cipherMiniResponse' : 'cipherResponse') => $cipher->toApi($headers->host, $headers->user->uuid),
+            ($scope === CipherAccessScope::OrganizationAdmin ? 'cipherMiniResponse' : 'cipherResponse') => self::cipherJson($cipher, $headers, $scope),
         ]));
     }
 
@@ -537,25 +691,45 @@ final readonly class CiphersController
             throw ApiError::message("Attachment doesn't belong to cipher");
         }
 
-        $this->saveAttachment($attachment, $cipherId, $data, $headers);
+        // The request does not tell whether it is an administrative one.
+        $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
+        $this->saveAttachment($attachment, $cipherId, $data, $headers, self::scopeForMember($cipher, $headers->user->uuid));
 
         return new EmptyResponse;
     }
 
     /**
-     * POST /api/ciphers/{cipher_id}/attachment, also /attachment-admin: the
-     * legacy upload, record and data at once.
+     * POST /api/ciphers/{cipher_id}/attachment: the legacy upload, record and
+     * data at once.
      */
     public function postAttachment(Request $request, string $cipherId): Response
+    {
+        return $this->uploadAttachment($request, $cipherId, CipherAccessScope::User);
+    }
+
+    /**
+     * POST /api/ciphers/{cipher_id}/attachment-admin
+     */
+    public function postAttachmentAdmin(Request $request, string $cipherId): Response
+    {
+        return $this->uploadAttachment($request, $cipherId, CipherAccessScope::OrganizationAdmin);
+    }
+
+    /**
+     * ciphers::post_attachment_impl
+     *
+     * @throws ApiError|HttpStatus
+     */
+    private function uploadAttachment(Request $request, string $cipherId, CipherAccessScope $scope): Response
     {
         UploadData::requireMultipart($request);
         $headers = app(Headers::class);
         $cipherId = Uuid::parameter($request, $cipherId);
         $data = UploadData::fromRequest($request);
 
-        $cipher = $this->saveAttachment(null, $cipherId, $data, $headers);
+        $cipher = $this->saveAttachment(null, $cipherId, $data, $headers, $scope);
 
-        return Json::response($cipher->toApi($headers->host, $headers->user->uuid));
+        return Json::response(self::cipherJson($cipher, $headers, $scope));
     }
 
     /**
@@ -570,68 +744,115 @@ final readonly class CiphersController
         $attachmentId = Uuid::idParameter($request, $attachmentId);
         $data = UploadData::fromRequest($request);
 
-        $this->deleteAttachmentById($cipherId, $attachmentId, $headers);
-        $cipher = $this->saveAttachment(null, $cipherId, $data, $headers);
+        $this->deleteAttachmentById($cipherId, $attachmentId, $headers, CipherAccessScope::User);
+        $cipher = $this->saveAttachment(null, $cipherId, $data, $headers, CipherAccessScope::User);
 
         return Json::response($cipher->toApi($headers->host, $headers->user->uuid));
     }
 
     /**
-     * DELETE /api/ciphers/{cipher_id}/attachment/{attachment_id}, also /admin,
-     * and POST .../delete and .../delete-admin
+     * DELETE /api/ciphers/{cipher_id}/attachment/{attachment_id}, also POST .../delete
      */
     public function deleteAttachment(Headers $headers, Request $request, string $cipherId, string $attachmentId): Response
     {
         $cipherId = Uuid::parameter($request, $cipherId);
         $attachmentId = Uuid::idParameter($request, $attachmentId);
 
-        return Json::response($this->deleteAttachmentById($cipherId, $attachmentId, $headers));
+        return Json::response($this->deleteAttachmentById($cipherId, $attachmentId, $headers, CipherAccessScope::User));
     }
 
     /**
-     * PUT /api/ciphers/{cipher_id}/delete, also /delete-admin: into the trash.
+     * DELETE /api/ciphers/{cipher_id}/attachment/{attachment_id}/admin, also POST .../delete-admin
+     */
+    public function deleteAttachmentAdmin(Headers $headers, Request $request, string $cipherId, string $attachmentId): Response
+    {
+        $cipherId = Uuid::parameter($request, $cipherId);
+        $attachmentId = Uuid::idParameter($request, $attachmentId);
+
+        return Json::response($this->deleteAttachmentById($cipherId, $attachmentId, $headers, CipherAccessScope::OrganizationAdmin));
+    }
+
+    /**
+     * PUT /api/ciphers/{cipher_id}/delete: into the trash.
      */
     public function softDeleteCipher(Headers $headers, Request $request, string $cipherId): EmptyResponse
     {
-        $this->deleteCipherByUuid(Uuid::parameter($request, $cipherId), $headers, soft: true, multi: false);
+        $this->deleteCipherByUuid(Uuid::parameter($request, $cipherId), $headers, CipherAccessScope::User, soft: true, multi: false);
 
         return new EmptyResponse;
     }
 
     /**
-     * DELETE /api/ciphers/{cipher_id}, also /admin, and POST .../delete and
-     * .../delete-admin: for good.
+     * PUT /api/ciphers/{cipher_id}/delete-admin
+     */
+    public function softDeleteCipherAdmin(Headers $headers, Request $request, string $cipherId): EmptyResponse
+    {
+        $this->deleteCipherByUuid(Uuid::parameter($request, $cipherId), $headers, CipherAccessScope::OrganizationAdmin, soft: true, multi: false);
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * DELETE /api/ciphers/{cipher_id}, also POST .../delete: for good.
      */
     public function deleteCipher(Headers $headers, Request $request, string $cipherId): EmptyResponse
     {
-        $this->deleteCipherByUuid(Uuid::parameter($request, $cipherId), $headers, soft: false, multi: false);
+        $this->deleteCipherByUuid(Uuid::parameter($request, $cipherId), $headers, CipherAccessScope::User, soft: false, multi: false);
 
         return new EmptyResponse;
     }
 
     /**
-     * PUT /api/ciphers/delete, also /delete-admin: several into the trash.
+     * DELETE /api/ciphers/{cipher_id}/admin, also POST .../delete-admin
+     */
+    public function deleteCipherAdmin(Headers $headers, Request $request, string $cipherId): EmptyResponse
+    {
+        $this->deleteCipherByUuid(Uuid::parameter($request, $cipherId), $headers, CipherAccessScope::OrganizationAdmin, soft: false, multi: false);
+
+        return new EmptyResponse;
+    }
+
+    /**
+     * PUT /api/ciphers/delete: several into the trash.
      */
     public function softDeleteCiphers(Headers $headers, Request $request): EmptyResponse
     {
-        foreach (self::cipherIds($request, 'delete') as $cipherId) {
-            $this->deleteCipherByUuid($cipherId, $headers, soft: true, multi: true);
-        }
-
-        // Multi delete actions do not send out a push for each cipher, we need to send a general sync here
-        $this->nt->sendUserUpdate(UpdateType::SyncCiphers, $headers->user, $headers->device->push_uuid);
-
-        return new EmptyResponse;
+        return $this->deleteMultiple($headers, $request, CipherAccessScope::User, soft: true);
     }
 
     /**
-     * DELETE /api/ciphers, also /admin, and POST /api/ciphers/delete and
-     * /delete-admin: several for good.
+     * PUT /api/ciphers/delete-admin
+     */
+    public function softDeleteCiphersAdmin(Headers $headers, Request $request): EmptyResponse
+    {
+        return $this->deleteMultiple($headers, $request, CipherAccessScope::OrganizationAdmin, soft: true);
+    }
+
+    /**
+     * DELETE /api/ciphers, also POST /api/ciphers/delete: several for good.
      */
     public function deleteCiphers(Headers $headers, Request $request): EmptyResponse
     {
-        foreach (self::cipherIds($request, 'delete', ' Consider using the "Purge Vault" option instead.') as $cipherId) {
-            $this->deleteCipherByUuid($cipherId, $headers, soft: false, multi: true);
+        return $this->deleteMultiple($headers, $request, CipherAccessScope::User, soft: false);
+    }
+
+    /**
+     * DELETE /api/ciphers/admin, also POST /api/ciphers/delete-admin
+     */
+    public function deleteCiphersAdmin(Headers $headers, Request $request): EmptyResponse
+    {
+        return $this->deleteMultiple($headers, $request, CipherAccessScope::OrganizationAdmin, soft: false);
+    }
+
+    /**
+     * ciphers::delete_multiple_ciphers
+     *
+     * @throws ApiError|HttpStatus
+     */
+    private function deleteMultiple(Headers $headers, Request $request, CipherAccessScope $scope, bool $soft): EmptyResponse
+    {
+        foreach (self::cipherIds($request, 'delete', $soft ? '' : ' Consider using the "Purge Vault" option instead.') as $cipherId) {
+            $this->deleteCipherByUuid($cipherId, $headers, $scope, $soft, multi: true);
         }
 
         // Multi delete actions do not send out a push for each cipher, we need to send a general sync here
@@ -641,21 +862,47 @@ final readonly class CiphersController
     }
 
     /**
-     * PUT /api/ciphers/{cipher_id}/restore, also /restore-admin: out of the trash.
+     * PUT /api/ciphers/{cipher_id}/restore: out of the trash.
      */
     public function restoreCipher(Headers $headers, Request $request, string $cipherId): Response
     {
-        return Json::response($this->restoreCipherByUuid(Uuid::parameter($request, $cipherId), $headers, multi: false));
+        return Json::response($this->restoreCipherByUuid(Uuid::parameter($request, $cipherId), $headers, CipherAccessScope::User, multi: false));
     }
 
     /**
-     * PUT /api/ciphers/restore, also /restore-admin
+     * PUT /api/ciphers/{cipher_id}/restore-admin
+     */
+    public function restoreCipherAdmin(Headers $headers, Request $request, string $cipherId): Response
+    {
+        return Json::response($this->restoreCipherByUuid(Uuid::parameter($request, $cipherId), $headers, CipherAccessScope::OrganizationAdmin, multi: false));
+    }
+
+    /**
+     * PUT /api/ciphers/restore
      */
     public function restoreCiphers(Headers $headers, Request $request): Response
     {
+        return $this->restoreMultiple($headers, $request, CipherAccessScope::User);
+    }
+
+    /**
+     * PUT /api/ciphers/restore-admin
+     */
+    public function restoreCiphersAdmin(Headers $headers, Request $request): Response
+    {
+        return $this->restoreMultiple($headers, $request, CipherAccessScope::OrganizationAdmin);
+    }
+
+    /**
+     * ciphers::restore_multiple_ciphers
+     *
+     * @throws ApiError|HttpStatus
+     */
+    private function restoreMultiple(Headers $headers, Request $request, CipherAccessScope $scope): Response
+    {
         $ciphers = [];
         foreach (self::cipherIds($request, 'restore') as $cipherId) {
-            $ciphers[] = $this->restoreCipherByUuid($cipherId, $headers, multi: true);
+            $ciphers[] = $this->restoreCipherByUuid($cipherId, $headers, $scope, multi: true);
         }
 
         // Multi move actions do not send out a push for each cipher, we need to send a general sync here
@@ -743,9 +990,7 @@ final readonly class CiphersController
             if ($member === null || $member->atype !== Membership::TYPE_OWNER) {
                 throw ApiError::message("You don't have permission to purge the organization vault");
             }
-            foreach (Cipher::findByOrg($organizationId) as $cipher) {
-                $cipher->deleteCipher();
-            }
+            Cipher::purgeOrganization($organizationId);
             $this->nt->sendUserUpdate(UpdateType::SyncVault, $owner->user, $owner->device->push_uuid);
 
             Event::log(Event::ORGANIZATION_PURGED_VAULT, $organizationId, $organizationId, $owner->user->uuid, $owner->device->atype, $owner->ip);
@@ -802,7 +1047,7 @@ final readonly class CiphersController
     /**
      * The visible ciphers of the user, with the per-user data gathered once.
      *
-     * @param  array{folders: array<string, string>, favorites: list<string>, archives: array<string, DateTimeImmutable>, members: array<string, Membership>, collections: array<string, list<string>>, userCollections: array<string, CollectionUser>, groupCollections: array<string, CollectionGroup>, groupFullAccessOrgs: list<string>}|null  $sync
+     * @param  array{folders: array<string, string>, favorites: list<string>, archives: array<string, DateTimeImmutable>, members: array<string, Membership>, collections: array<string, list<string>>, userCollections: array<string, CollectionUser>, groupCollections: array<string, CollectionGroup>, groupFullAccessOrgs: list<string>, myItemsOnly: array<string, true>}|null  $sync
      * @return list<array<string, mixed>>
      */
     public function ciphersJson(Headers $headers, ?array $sync = null): array
@@ -817,7 +1062,7 @@ final readonly class CiphersController
      * CipherSyncData: what many ciphers and collections need, gathered once.
      * An organization's view has no folders, favorites or archives.
      *
-     * @return array{folders: array<string, string>, favorites: list<string>, archives: array<string, DateTimeImmutable>, members: array<string, Membership>, collections: array<string, list<string>>, userCollections: array<string, CollectionUser>, groupCollections: array<string, CollectionGroup>, groupFullAccessOrgs: list<string>}
+     * @return array{folders: array<string, string>, favorites: list<string>, archives: array<string, DateTimeImmutable>, members: array<string, Membership>, collections: array<string, list<string>>, userCollections: array<string, CollectionUser>, groupCollections: array<string, CollectionGroup>, groupFullAccessOrgs: list<string>, myItemsOnly: array<string, true>}
      */
     public static function syncData(string $userUuid, bool $organizationView = false): array
     {
@@ -829,30 +1074,31 @@ final readonly class CiphersController
         foreach (CollectionUser::findByUser($userUuid) as $access) {
             $userCollections[$access->collectionUuid] = $access;
         }
-        // Per collection the most permissive access of the user's groups.
+        $groups = Group::enabled();
+        // Per collection the highest ranked access of the user's groups.
         $groupCollections = [];
-        if (Group::enabled()) {
-            foreach (CollectionGroup::findByUser($userUuid) as $access) {
-                $existing = $groupCollections[$access->collectionUuid] ?? null;
-                $groupCollections[$access->collectionUuid] = $existing === null ? $access : new CollectionGroup(
-                    $existing->collectionUuid,
-                    $existing->groupUuid,
-                    $existing->readOnly && $access->readOnly,
-                    $existing->hidePasswords && $access->hidePasswords,
-                    $existing->manage || $access->manage,
-                );
+        foreach ($groups ? CollectionGroup::findByUser($userUuid) : [] as $access) {
+            $existing = $groupCollections[$access->collectionUuid] ?? null;
+            if ($existing === null || AccessRank::of([$access->readOnly, $access->hidePasswords, $access->manage])
+                > AccessRank::of([$existing->readOnly, $existing->hidePasswords, $existing->manage])) {
+                $groupCollections[$access->collectionUuid] = $access;
             }
         }
+        $groupFullAccessOrgs = $groups ? Group::orgsByUserWithFullAccess($userUuid) : [];
+        // Only access to a whole organization has to leave out what is only in My Items.
+        $fullAccessOrgs = array_filter($members, static fn (Membership $member): bool => $member->hasFullAccess() || in_array($member->org_uuid, $groupFullAccessOrgs, true));
 
         return [
             'folders' => $organizationView ? [] : FolderCipher::folderByCipherForUser($userUuid),
             'favorites' => $organizationView ? [] : Favorite::cipherUuidsOfUser($userUuid),
             'archives' => $organizationView ? [] : Archive::archivedAtByCipherForUser($userUuid),
             'members' => $members,
-            'collections' => Cipher::collectionsWithCipherByUser($userUuid),
+            // The organization's view lists every collection of its ciphers and fills this in itself.
+            'collections' => $organizationView ? [] : Cipher::collectionsWithCipherByUser($userUuid),
             'userCollections' => $userCollections,
             'groupCollections' => $groupCollections,
-            'groupFullAccessOrgs' => Group::enabled() ? Group::orgsByUserWithFullAccess($userUuid) : [],
+            'groupFullAccessOrgs' => $groupFullAccessOrgs,
+            'myItemsOnly' => $organizationView ? [] : CollectionCipher::findMyItemsOnlyByOrgs(array_map(strval(...), array_keys($fullAccessOrgs))),
         ];
     }
 
@@ -861,13 +1107,16 @@ final readonly class CiphersController
      *
      * @param  UpdateType  $updateType  None for imports: no revision check, no event
      * @param  list<string>|null  $sharedToCollections  The collections a share put the cipher in
+     * @param  bool  $sideEffects  False when the caller sends notifications and logs events itself, after its transaction
+     * @param  bool  $unassignedOrgImport  Whether Access import/export allows an item in no collection
      *
      * @throws ApiError
      */
-    public function updateCipherFromData(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType, ?array $sharedToCollections = null): void
+    public function updateCipherFromData(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType, ?array $sharedToCollections = null,
+        bool $sideEffects = true, bool $unassignedOrgImport = false): void
     {
         $this->enforcePersonalOwnershipPolicy($data, $headers);
-        $this->saveCipherData($cipher, $data, $headers, $updateType, $sharedToCollections);
+        $this->saveCipherData($cipher, $data, $headers, $updateType, $sharedToCollections, $sideEffects, $unassignedOrgImport);
     }
 
     /**
@@ -920,7 +1169,8 @@ final readonly class CiphersController
      *
      * @throws ApiError
      */
-    private function saveCipherData(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType, ?array $sharedToCollections): void
+    private function saveCipherData(Cipher $cipher, CipherData $data, Headers $headers, UpdateType $updateType, ?array $sharedToCollections,
+        bool $sideEffects = true, bool $unassignedOrgImport = false): void
     {
         $data->validate();
         $this->validateCipherUpdate($cipher, $data, $headers, $updateType);
@@ -936,7 +1186,9 @@ final readonly class CiphersController
                 ?? throw ApiError::message("You don't have permission to add item to organization");
             // Collections that were shared to were checked for write access by the caller;
             // write access to the cipher counts only once it belongs to the organization.
-            if (($sharedToCollections ?? []) !== [] || $member->hasFullAccess() || (! $transfer && $cipher->isWriteAccessibleToUser($headers->user->uuid))) {
+            if (($sharedToCollections ?? []) !== [] || $member->canEditAnyCollection()
+                || ($unassignedOrgImport && $member->hasCustomPermission(CustomPermission::AccessImportExport))
+                || (! $transfer && $cipher->isWriteAccessibleToUser($headers->user->uuid))) {
                 $cipher->organization_uuid = $data->organizationId;
                 $cipher->user_uuid = null;
             } else {
@@ -983,16 +1235,8 @@ final readonly class CiphersController
             }
         }
 
-        if ($updateType !== UpdateType::None) {
-            // Only ciphers of organizations have events.
-            if ($cipher->organization_uuid !== null) {
-                $type = match (true) {
-                    $updateType === UpdateType::SyncCipherCreate && $transfer => Event::CIPHER_CREATED,
-                    $updateType === UpdateType::SyncCipherUpdate && $transfer => Event::CIPHER_SHARED,
-                    default => Event::CIPHER_UPDATED,
-                };
-                self::logEvent($type, $cipher->uuid, $cipher->organization_uuid, $headers);
-            }
+        if ($updateType !== UpdateType::None && $sideEffects) {
+            self::logCipherSaved($cipher, $updateType, $transfer, $headers);
             $this->nt->sendCipherUpdate($updateType, $cipher, $cipher->updateUsersRevision(), $headers->device, $sharedToCollections);
         }
     }
@@ -1036,6 +1280,22 @@ final readonly class CiphersController
     }
 
     /**
+     * Only ciphers of organizations have events.
+     */
+    private static function logCipherSaved(Cipher $cipher, UpdateType $updateType, bool $transfer, Headers $headers): void
+    {
+        if ($cipher->organization_uuid === null) {
+            return;
+        }
+        $type = match (true) {
+            $updateType === UpdateType::SyncCipherCreate && $transfer => Event::CIPHER_CREATED,
+            $updateType === UpdateType::SyncCipherUpdate && $transfer => Event::CIPHER_SHARED,
+            default => Event::CIPHER_UPDATED,
+        };
+        self::logEvent($type, $cipher->uuid, $cipher->organization_uuid, $headers);
+    }
+
+    /**
      * api::core::events::log_event by the user of the request.
      */
     public static function logEvent(int $type, string $sourceUuid, string $orgUuid, Headers $headers): void
@@ -1044,38 +1304,128 @@ final readonly class CiphersController
     }
 
     /**
-     * ciphers::post_collections_update and post_collections_admin: adds and
-     * removes what differs between the posted collections and the current ones.
+     * The personal route that cannot tell that the change made the cipher
+     * unavailable; Bitwarden fails here as well.
+     *
+     * @param  list<string>  $posted
+     * @return array<string, mixed>
      *
      * @throws ApiError
      */
-    private function updateCollections(Headers $headers, Request $request, string $cipherId, bool $admin): Cipher
+    private function updateCollectionsOrFail(Headers $headers, Request $request, string $cipherId, array $posted): array
+    {
+        return $this->updateCollections($headers, $request, $cipherId, $posted, CipherAccessScope::User)
+            ?? throw ApiError::message('The cipher is no longer accessible after changing its collections');
+    }
+
+    /**
+     * ciphers::update_collections_by_scope: adds and removes what differs
+     * between the posted collections and the current ones. Everything is
+     * checked before anything changes.
+     *
+     * @param  list<string>  $posted
+     * @return array<string, mixed>|null Null when the change took the user's last access to the cipher
+     *
+     * @throws ApiError
+     */
+    private function updateCollections(Headers $headers, Request $request, string $cipherId, array $posted, CipherAccessScope $scope): ?array
     {
         $cipherId = Uuid::parameter($request, $cipherId);
-        $posted = array_values(array_unique(Body::json($request)->stringList('collectionIds', 'CollectionIds')));
+        $posted = array_values(array_unique($posted));
+        $userUuid = $headers->user->uuid;
 
-        $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isInEditableCollectionByUser($headers->user->uuid)) {
-            throw ApiError::message('Collection cannot be changed');
-        }
-        $orgUuid = $cipher->organization_uuid ?? throw ApiError::message('Cipher is not owned by an organization');
+        [$cipher, $orgUuid, $affectedUsers] = Transaction::run(static function () use ($cipherId, $posted, $userUuid, $scope): array {
+            $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
+            if (! $cipher->isInEditableCollectionByUser($userUuid, $scope)) {
+                throw ApiError::message('Collection cannot be changed');
+            }
+            $orgUuid = $cipher->organization_uuid ?? throw ApiError::message('Cipher is not owned by an organization');
+            self::checkNotOnlyInMyItemsOfOthers($cipher, $userUuid);
 
-        $current = array_values(array_unique($admin ? $cipher->adminCollections($headers->user->uuid) : $cipher->collectionsOfUser($headers->user->uuid)));
-        foreach ([...array_diff($posted, $current), ...array_diff($current, $posted)] as $collectionId) {
-            $collection = OrgCollection::findByUuidAndOrg($collectionId, $orgUuid) ?? throw ApiError::message('Invalid collection ID provided');
-            if (! $collection->isWritableByUser($headers->user->uuid)) {
-                throw ApiError::message('No rights to modify the collection');
+            $changes = self::collectionChanges($cipher, $orgUuid, $posted, $userUuid, $scope);
+            // Moved into My Items, an unassigned cipher is taken from the members with access to the whole
+            // organization, whom the revisions of the changed collections do not cover.
+            if (array_any($changes, static fn (array $change): bool => $change[1] && $change[0]->isDefaultUserCollection())) {
+                $cipher->updateUsersRevision();
             }
-            if (in_array($collectionId, $posted, true)) {
-                CollectionCipher::save($cipher->uuid, $collection->uuid);
-            } else {
-                CollectionCipher::delete($cipher->uuid, $collection->uuid);
+            foreach ($changes as [$collection, $add]) {
+                if ($add) {
+                    CollectionCipher::save($cipher->uuid, $collection->uuid);
+                } else {
+                    CollectionCipher::delete($cipher->uuid, $collection->uuid);
+                }
             }
-        }
-        $this->nt->sendCipherUpdate(UpdateType::SyncCipherUpdate, $cipher, $cipher->updateUsersRevision(), $headers->device, $posted);
+
+            return [$cipher, $orgUuid, $cipher->updateUsersRevision()];
+        });
+
+        $this->nt->sendCipherUpdate(UpdateType::SyncCipherUpdate, $cipher, $affectedUsers, $headers->device, $posted);
         self::logEvent(Event::CIPHER_UPDATED_COLLECTIONS, $cipher->uuid, $orgUuid, $headers);
 
-        return $cipher;
+        if (! $cipher->isAccessibleToUser($userUuid, $scope)) {
+            return $scope === CipherAccessScope::User ? null : throw ApiError::message('The cipher is no longer accessible after changing its collections');
+        }
+
+        return self::cipherJson($cipher, $headers, $scope, organizationView: $scope === CipherAccessScope::OrganizationAdmin);
+    }
+
+    /**
+     * Like Bitwarden, another member's item that is only in their My Items
+     * may not be shared, not even by an admin.
+     *
+     * @throws ApiError
+     */
+    public static function checkNotOnlyInMyItemsOfOthers(Cipher $cipher, string $userUuid): void
+    {
+        if (array_diff(CollectionCipher::findMyItemsOwnersIfOnly($cipher->uuid) ?? [], [$userUuid]) !== []) {
+            throw ApiError::message('Resource not found', 404, "Cannot share another member's My Items");
+        }
+    }
+
+    /**
+     * The collections to add the cipher to (true) or to remove it from.
+     *
+     * @param  list<string>  $posted
+     * @return list<array{OrgCollection, bool}>
+     *
+     * @throws ApiError
+     */
+    private static function collectionChanges(Cipher $cipher, string $orgUuid, array $posted, string $userUuid, CipherAccessScope $scope): array
+    {
+        $current = $scope === CipherAccessScope::User ? $cipher->collectionsOfUser($userUuid) : $cipher->adminCollections($userUuid, $scope);
+        // The administrative route takes the authority over all collections; the personal one asks for write access
+        // to each collection even from a member who has it.
+        $editAny = $scope === CipherAccessScope::OrganizationAdmin && self::scopeForMember($cipher, $userUuid) === CipherAccessScope::OrganizationAdmin;
+
+        $collections = [];
+        foreach ([...$posted, ...$current] as $collectionId) {
+            $collections[$collectionId] = OrgCollection::findByUuidAndOrg($collectionId, $orgUuid) ?? throw ApiError::message('Invalid collection ID provided');
+        }
+
+        $changes = [];
+        foreach ([...array_diff($posted, $current), ...array_diff($current, $posted)] as $collectionId) {
+            $collection = $collections[$collectionId];
+            // Like Bitwarden, the administrative route leaves My Items alone. The Admin Console does not list them, so
+            // it never sends those of the acting member either.
+            if ($scope === CipherAccessScope::OrganizationAdmin && $collection->isDefaultUserCollection()) {
+                continue;
+            }
+            $add = in_array($collectionId, $posted, true);
+            if ($add && $collection->isDefaultUserCollection()) {
+                $collection->checkCipherAssignment($cipher->accessibleCollections($userUuid), CollectionCipher::findMyItemsOfCipher($cipher->uuid));
+            }
+            if (! $editAny && ! $collection->isWritableByUser($userUuid)) {
+                // Like Bitwarden, the personal route leaves collections as they are that the user may not change.
+                if ($scope === CipherAccessScope::User) {
+                    continue;
+                }
+
+                throw ApiError::message('No rights to modify the collection');
+            }
+            $changes[] = [$collection, $add];
+        }
+
+        return $changes;
     }
 
     /**
@@ -1094,54 +1444,95 @@ final readonly class CiphersController
     }
 
     /**
-     * ciphers::share_cipher_by_uuid: an update that may move the cipher into
-     * collections of an organization.
+     * ciphers::share_cipher_by_uuid: saves a new or existing cipher, which may
+     * move into collections of an organization, all of it or nothing.
      *
+     * @param  Cipher|string  $cipher  A new cipher, or the id of an existing one
      * @param  list<string>  $collectionIds
+     * @param  CipherAccessScope  $scope  Only the administrative creation takes the authority over all collections
      * @return array<string, mixed>
      *
      * @throws ApiError
      */
-    private function shareCipherByUuid(string $cipherId, CipherData $data, array $collectionIds, Headers $headers, ?UpdateType $override = null): array
+    private function shareCipher(Cipher|string $cipher, CipherData $data, array $collectionIds, Headers $headers,
+        CipherAccessScope $scope = CipherAccessScope::User, ?UpdateType $override = null): array
     {
-        $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
-            throw ApiError::message('Cipher is not write accessible');
-        }
+        // Without a known revision date it is a new cipher.
+        $updateType = $override ?? ($data->lastKnownRevisionDate !== null ? UpdateType::SyncCipherUpdate : UpdateType::SyncCipherCreate);
 
-        // Checked before the collections are linked; there is no transaction.
-        if ($cipher->organization_uuid !== null && $cipher->organization_uuid !== $data->organizationId) {
-            throw ApiError::message('Organization mismatch. Please resync the client before updating the cipher');
-        }
-        // A cipher that moves into an organization brings its attachments under the organization's limit: the
-        // clients upload them again while the cipher is still personal. Checked before anything is written.
-        if ($cipher->organization_uuid === null && $data->organizationId !== null) {
-            $size = Attachment::findByCipher($cipher->uuid)->sum('file_size');
-            if ($size > 0) {
-                $left = $this->attachmentSpaceLeft('org_attachment_limit', Attachment::sizeByOrg($data->organizationId), 0);
-                if ($left !== null && $size > $left) {
+        [$cipher, $shared, $transfer, $affectedUsers] = Transaction::run(function () use ($cipher, $data, $collectionIds, $headers, $scope, $updateType): array {
+            $isNew = $cipher instanceof Cipher;
+            $cipher = $isNew ? $cipher : Cipher::findByUuid($cipher) ?? throw ApiError::message("Cipher doesn't exist");
+            if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+                throw ApiError::message('Cipher is not write accessible');
+            }
+            if ($cipher->organization_uuid !== null && $cipher->organization_uuid !== $data->organizationId) {
+                throw ApiError::message('Organization mismatch. Please resync the client before updating the cipher');
+            }
+
+            $transfer = $cipher->organization_uuid === null && $data->organizationId !== null;
+            $shared = $data->organizationId === null ? [] : self::shareableCollections($cipher, $data->organizationId, $collectionIds, $headers->user->uuid, $scope);
+            if ($isNew) {
+                $cipher->save();
+            }
+            $this->updateCipherFromData($cipher, $data, $headers, $updateType, $shared, sideEffects: false);
+
+            // The attachments that moved along now count against the organization's limit.
+            $moved = $transfer ? Attachment::findByCipher($cipher->uuid)->sum(static fn (Attachment $attachment): int => $attachment->file_size) : 0;
+            if ($moved > 0) {
+                $limit = $this->attachmentSizeLimit($cipher, $moved);
+                if ($limit !== null && $moved > $limit) {
                     throw ApiError::message('Attachment storage limit exceeded with this file');
                 }
             }
+            foreach ($shared as $collectionId) {
+                CollectionCipher::save($cipher->uuid, $collectionId);
+            }
+
+            return [$cipher, $shared, $transfer, $cipher->updateUsersRevision()];
+        });
+
+        if ($updateType !== UpdateType::None) {
+            self::logCipherSaved($cipher, $updateType, $transfer, $headers);
+            $this->nt->sendCipherUpdate($updateType, $cipher, $affectedUsers, $headers->device, $shared);
         }
+
+        return self::cipherJson($cipher, $headers, $scope);
+    }
+
+    /**
+     * The collections to share the cipher into, each once, if the user may put it there.
+     *
+     * @param  list<string>  $collectionIds
+     * @return list<string>
+     *
+     * @throws ApiError
+     */
+    private static function shareableCollections(Cipher $cipher, string $orgUuid, array $collectionIds, string $userUuid, CipherAccessScope $scope): array
+    {
+        $editAny = $scope === CipherAccessScope::OrganizationAdmin && Membership::findConfirmedByUserAndOrg($userUuid, $orgUuid)?->canEditAnyCollection() === true;
+        if ($scope === CipherAccessScope::OrganizationAdmin && ! $editAny) {
+            throw ApiError::message('Cipher is not write accessible');
+        }
+        [$current, $myItems] = $cipher->organization_uuid === null
+            ? [[], []]
+            : [$cipher->accessibleCollections($userUuid), CollectionCipher::findMyItemsOfCipher($cipher->uuid)];
 
         $shared = [];
-        if ($data->organizationId !== null) {
-            foreach ($collectionIds as $collectionId) {
-                $collection = OrgCollection::findByUuidAndOrg($collectionId, $data->organizationId) ?? throw ApiError::message('Invalid collection ID provided');
-                if (! $collection->isWritableByUser($headers->user->uuid)) {
-                    throw ApiError::message('No rights to modify the collection');
-                }
-                CollectionCipher::save($cipher->uuid, $collection->uuid);
-                $shared[] = $collection->uuid;
+        foreach (array_unique($collectionIds) as $collectionId) {
+            $collection = OrgCollection::findByUuidAndOrg($collectionId, $orgUuid) ?? throw ApiError::message('Invalid collection ID provided');
+            if (! $editAny && ! $collection->isWritableByUser($userUuid)) {
+                throw ApiError::message('No rights to modify the collection');
             }
+            // The authority over all collections does not reach into the My Items of others.
+            if ($collection->default_user_uuid !== null && $collection->default_user_uuid !== $userUuid) {
+                throw ApiError::message('You do not have permissions to edit this.');
+            }
+            $collection->checkCipherAssignment($current, $myItems);
+            $shared[] = $collection->uuid;
         }
 
-        // Without a known revision date it is a new cipher.
-        $updateType = $override ?? ($data->lastKnownRevisionDate !== null ? UpdateType::SyncCipherUpdate : UpdateType::SyncCipherCreate);
-        $this->updateCipherFromData($cipher, $data, $headers, $updateType, $shared);
-
-        return $cipher->toApi($headers->host, $headers->user->uuid);
+        return $shared;
     }
 
     /**
@@ -1197,12 +1588,12 @@ final readonly class CiphersController
      *
      * @throws ApiError
      */
-    private function saveAttachment(?Attachment $attachment, string $cipherId, UploadData $data, Headers $headers): Cipher
+    private function saveAttachment(?Attachment $attachment, string $cipherId, UploadData $data, Headers $headers, CipherAccessScope $scope): Cipher
     {
         $size = $data->size();
 
         $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid, $scope)) {
             throw ApiError::message('Cipher is not write accessible');
         }
 
@@ -1308,7 +1699,7 @@ final readonly class CiphersController
      *
      * @throws ApiError
      */
-    private function deleteAttachmentById(string $cipherId, string $attachmentId, Headers $headers): array
+    private function deleteAttachmentById(string $cipherId, string $attachmentId, Headers $headers, CipherAccessScope $scope): array
     {
         $attachment = Attachment::findById($attachmentId) ?? throw ApiError::message("Attachment doesn't exist");
         if ($attachment->cipher_uuid !== $cipherId) {
@@ -1316,7 +1707,7 @@ final readonly class CiphersController
         }
 
         $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+        if (! $cipher->isDeletableByUser($headers->user->uuid, $scope)) {
             throw ApiError::message('Cipher cannot be deleted by user');
         }
 
@@ -1328,7 +1719,7 @@ final readonly class CiphersController
             self::logEvent(Event::CIPHER_ATTACHMENT_DELETED, $cipher->uuid, $cipher->organization_uuid, $headers);
         }
 
-        return Json::sorted(['cipher' => $cipher->toApi($headers->host, $headers->user->uuid)]);
+        return ['cipher' => self::cipherJson($cipher, $headers, $scope)];
     }
 
     /**
@@ -1336,22 +1727,27 @@ final readonly class CiphersController
      *
      * @throws ApiError
      */
-    private function deleteCipherByUuid(string $cipherId, Headers $headers, bool $soft, bool $multi): void
+    private function deleteCipherByUuid(string $cipherId, Headers $headers, CipherAccessScope $scope, bool $soft, bool $multi): void
     {
         $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+        if (! $cipher->isDeletableByUser($headers->user->uuid, $scope)) {
             throw ApiError::message("Cipher can't be deleted by user");
         }
 
         if ($soft) {
             $cipher->deleted_at = Dates::now();
             $cipher->save();
+            if (! $multi) {
+                $this->nt->sendCipherUpdate(UpdateType::SyncCipherUpdate, $cipher, $cipher->updateUsersRevision(), $headers->device);
+            }
         } else {
+            // Who has to sync depends on the collections, which go with the cipher: without them it would count as
+            // unassigned and reach everybody with access to the whole organization, also what was in My Items.
+            $affectedUsers = $multi ? [] : $cipher->updateUsersRevision();
             $cipher->deleteCipher();
-        }
-        if (! $multi) {
-            $type = $soft ? UpdateType::SyncCipherUpdate : UpdateType::SyncLoginDelete;
-            $this->nt->sendCipherUpdate($type, $cipher, $cipher->updateUsersRevision(), $headers->device);
+            if (! $multi) {
+                $this->nt->sendCipherUpdate(UpdateType::SyncLoginDelete, $cipher, $affectedUsers, $headers->device);
+            }
         }
         if ($cipher->organization_uuid !== null) {
             self::logEvent($soft ? Event::CIPHER_SOFT_DELETED : Event::CIPHER_DELETED, $cipher->uuid, $cipher->organization_uuid, $headers);
@@ -1365,10 +1761,10 @@ final readonly class CiphersController
      *
      * @throws ApiError
      */
-    private function restoreCipherByUuid(string $cipherId, Headers $headers, bool $multi): array
+    private function restoreCipherByUuid(string $cipherId, Headers $headers, CipherAccessScope $scope, bool $multi): array
     {
         $cipher = Cipher::findByUuid($cipherId) ?? throw ApiError::message("Cipher doesn't exist");
-        if (! $cipher->isWriteAccessibleToUser($headers->user->uuid)) {
+        if (! $cipher->isDeletableByUser($headers->user->uuid, $scope)) {
             throw ApiError::message("Cipher can't be restored by user");
         }
 
@@ -1381,7 +1777,7 @@ final readonly class CiphersController
             self::logEvent(Event::CIPHER_RESTORED, $cipher->uuid, $cipher->organization_uuid, $headers);
         }
 
-        return $cipher->toApi($headers->host, $headers->user->uuid);
+        return self::cipherJson($cipher, $headers, $scope);
     }
 
     /**

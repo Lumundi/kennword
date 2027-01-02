@@ -105,8 +105,8 @@ class CipherShareTest extends TestCase
 
     public function test_bulk_collections_do_not_reveal_hidden_passwords(): void
     {
-        // Unlike Vaultwarden, which only asks for write access: like PUT /ciphers/{id}/collections, a member whose
-        // passwords are hidden cannot link the cipher to a collection where they are not.
+        // Like PUT /ciphers/{id}/collections: a member whose passwords are hidden cannot link the cipher to a collection
+        // where they are not.
         $org = $this->string($this->postJson('/api/organizations', ['billingEmail' => 'billing@example.com', 'collectionName' => '2.first',
             'key' => '4.owner-key', 'name' => '2.org', 'planType' => 0], $this->owner)->assertStatus(200)->json('id'));
         $memberId = $this->addMember($org);
@@ -116,14 +116,19 @@ class CipherShareTest extends TestCase
             'collectionIds' => [$hidden]], $this->owner)->assertStatus(200)->json('id'));
 
         $this->postJson('/api/ciphers/bulk-collections', ['organizationId' => $org, 'cipherIds' => [$cipher], 'collectionIds' => [$open],
-            'removeCollections' => false], $this->member)->assertStatus(200);
+            'removeCollections' => false], $this->member)->assertStatus(404)->assertJsonPath('message', 'Resource not found');
         $this->postJson("/api/ciphers/{$cipher}/collections", ['collectionIds' => [$hidden, $open]], $this->member)
             ->assertStatus(400)->assertJsonPath('message', 'Collection cannot be changed');
         $this->assertSame([$hidden], DB::table('ciphers_collections')->where('cipher_uuid', $cipher)->pluck('collection_uuid')->all());
 
-        // With visible passwords it works as before.
+        // With visible passwords it works, but one cipher where it does not fails them all.
         $other = $this->string($this->postJson('/api/ciphers/create', ['cipher' => $this->note($this->ownerUser, '2.visible', ['organizationId' => $org]),
             'collectionIds' => [$open]], $this->owner)->assertStatus(200)->json('id'));
+        foreach ([$cipher, Random::uuid()] as $refused) {
+            $this->postJson('/api/ciphers/bulk-collections', ['organizationId' => $org, 'cipherIds' => [$other, $refused], 'collectionIds' => [$hidden],
+                'removeCollections' => false], $this->member)->assertStatus(404);
+        }
+        $this->assertCount(1, DB::table('ciphers_collections')->where('cipher_uuid', $other)->get());
         $this->postJson('/api/ciphers/bulk-collections', ['organizationId' => $org, 'cipherIds' => [$other], 'collectionIds' => [$hidden],
             'removeCollections' => false], $this->member)->assertStatus(200);
         $this->assertCount(2, DB::table('ciphers_collections')->where('cipher_uuid', $other)->get());

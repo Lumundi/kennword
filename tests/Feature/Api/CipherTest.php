@@ -349,15 +349,15 @@ class CipherTest extends TestCase
         $this->postJson('/api/ciphers/create', ['cipher' => [...$this->cipher(2, '2.created'), 'secureNote' => ['type' => 0]], 'collectionIds' => []], $this->auth)
             ->assertStatus(200)->assertJsonPath('name', '2.created')->assertJsonPath('object', 'cipherDetails');
         $this->postJson('/api/ciphers/admin', ['Cipher' => [...$this->cipher(2, '2.admin'), 'secureNote' => ['type' => 0]], 'CollectionIds' => []], $this->auth)
-            ->assertStatus(200)->assertJsonPath('name', '2.admin');
-        $this->assertSame(2, Cipher::query()->count());
+            ->assertStatus(400)->assertJsonPath('message', 'Cipher is not owned by an organization');
+        $this->assertSame(1, Cipher::query()->count());
 
-        // A failure removes the cipher that was saved first.
+        // A failure leaves no cipher behind.
         $this->postJson('/api/ciphers/create', ['cipher' => $this->cipher(2, '2.broken'), 'collectionIds' => []], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'Data missing');
         $this->postJson('/api/ciphers/create', ['cipher' => [...$this->cipher(2, '2.org'), 'secureNote' => [], 'organizationId' => Random::uuid()],
             'collectionIds' => [Random::uuid()]], $this->auth)->assertStatus(400)->assertJsonPath('message', 'Invalid collection ID provided');
-        $this->assertCount(2, Cipher::all());
+        $this->assertCount(1, Cipher::all());
 
         $this->postJson('/api/ciphers/create', ['cipher' => [...$this->cipher(2, '2.x'), 'encryptedFor' => Random::uuid()], 'collectionIds' => []], $this->auth)
             ->assertStatus(400)->assertJsonPath('message', 'Cipher was not encrypted for the current user. Please try again.');

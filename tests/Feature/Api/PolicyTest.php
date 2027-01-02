@@ -190,13 +190,12 @@ class PolicyTest extends TestCase
         $put(22, true, ['rulesUrl' => " \u{3000}"])->assertStatus(400)->assertJsonPath('message', 'The RulesUrl field is required.');
         $put(22, true, ['rulesUrl' => 'https://a.example', 'RulesUrl' => 'https://b.example'])->assertStatus(400)
             ->assertJsonPath('message', 'Invalid data for FillAssist policy: rulesUrl has an invalid value.');
-        $put(22, true, 'https://rules.example')->assertStatus(400)->assertJsonPath('message', 'Invalid data for FillAssist policy: rulesUrl has an invalid value.');
-        $put(22, true, [])->assertStatus(400)->assertJsonPath('message', 'Invalid data for FillAssist policy: rulesUrl has an invalid value.');
+        foreach (['https://rules.example', [], ['https://rules.example'], 5, true] as $noObject) {
+            $put(22, true, $noObject)->assertStatus(400)->assertJsonPath('message', 'Invalid policy data');
+        }
         $put(22, true, ['rulesUrl' => 'mailto:rules@example.com'])->assertStatus(400)
             ->assertJsonPath('message', 'The RulesUrl field is not a valid fully-qualified http, https, or ftp URL.');
         $put(22, true, ['RulesUrl' => 'ftp://rules.example'])->assertStatus(400)->assertJsonPath('message', 'RulesUrl must use HTTPS.');
-        // Like any derived struct, the data may be a sequence of its fields.
-        $put(22, true, ['https://rules.example'])->assertStatus(200)->assertJsonPath('data', ['https://rules.example']);
         $put(22, true, ['RulesUrl' => 'https://rules.example/feed'])->assertStatus(200)->assertJsonPath('enabled', true);
 
         $put(3, false, null)->assertStatus(400)->assertJsonPath('message', 'Turn off the Activate fill assist policy because it requires the Single organization policy.');
