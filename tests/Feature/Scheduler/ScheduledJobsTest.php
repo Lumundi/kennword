@@ -61,8 +61,13 @@ class ScheduledJobsTest extends TestCase
         File::put("{$folder}/file", 'encrypted');
         $revision = $this->backdateRevision($user);
 
+        $this->changeVaultwardenEnvironment(['ORG_EVENTS_ENABLED' => 'true']);
         $this->runJob('send_purge');
 
+        // Logged as done by the server.
+        $event = Event::query()->sole();
+        $this->assertSame([Event::SEND_DELETED_FILE, $expired->uuid, $user->uuid, $user->uuid, 22, null],
+            [$event->event_type, $event->send_uuid, $event->user_uuid, $event->act_user_uuid, $event->device_type, $event->ip_address]);
         $this->assertNull(Send::findByUuid($expired->uuid));
         $this->assertDirectoryDoesNotExist($folder);
         $this->assertNotNull(Send::findByUuid($kept->uuid));

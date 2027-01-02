@@ -102,6 +102,57 @@ class EventTest extends DifferentialTestCase
         });
     }
 
+    #[Parity('route:GET /api/organizations/{org_id}/sends/{send_id}/events')]
+    public function test_send_events(): void
+    {
+        $this->assertSameFlowsOn((string) getenv('VW_FEATURES_REFERENCE_URL'), (string) getenv('VW_FEATURES_SUBJECT_URL'), function (Server $server): array {
+            [$owner] = CipherTest::session($server, 'send-events-owner@example.com');
+            [$member] = CipherTest::session($server, 'send-events-member@example.com');
+            $org = $server->json('POST', '/api/organizations', OrganizationTest::org(), $owner)->jsonString('id');
+            $memberId = OrganizationTest::addMember($server, $owner, $org, 'send-events-member@example.com');
+            $events = "/api/organizations/{$org}/sends";
+            $range = self::RANGE;
+            $token = static fn (Exchange $send, string $prefix = ''): array => ['Accept' => 'application/json', 'Authorization' => 'Bearer '.$server->form('/identity/connect/token',
+                ['grant_type' => 'send_access', 'client_id' => 'send', 'send_id' => $send->jsonString("{$prefix}accessId")])->jsonString('access_token')];
+            $steps = [];
+
+            $text = $server->json('POST', '/api/sends', SendTest::text(), $member);
+            $textId = $text->jsonString('id');
+            $server->send('POST', '/api/sends/access', $token($text));
+            $server->send('POST', '/api/sends/access', [...$token($text), 'Device-Type' => '10']);
+            $server->json('PUT', "/api/sends/{$textId}", SendTest::text(['password' => 'pw']), $member);
+            $server->send('PUT', "/api/sends/{$textId}/remove-password", $member);
+            $server->send('DELETE', "/api/sends/{$textId}", $member);
+            $steps['text'] = $server->send('GET', "{$events}/{$textId}/events?{$range}", $owner);
+
+            $protected = $server->json('POST', '/api/sends', SendTest::text(['password' => 'pw']), $member)->jsonString('id');
+            $steps['text with password'] = $server->send('GET', "{$events}/{$protected}/events?{$range}", $owner);
+
+            $fileData = [...SendTest::text(), 'type' => 1, 'text' => null, 'file' => ['fileName' => '2.f'], 'fileLength' => 5];
+            $file = $server->json('POST', '/api/sends/file/v2', $fileData, $member);
+            $fileId = $file->jsonString('sendResponse.id');
+            $server->multipart('/api'.$file->jsonString('url'), [['data', 'hello', '2.f']], $member);
+            $access = $token($file, 'sendResponse.');
+            $server->send('POST', '/api/sends/access', $access);
+            $server->send('POST', "/api/sends/access/file/{$file->jsonString('sendResponse.file.id')}", $access);
+            $steps['file'] = $server->send('GET', "{$events}/{$fileId}/events?{$range}", $owner);
+            $other = $server->json('POST', '/api/sends/file/v2', $fileData, $member);
+            $server->multipart('/api'.$other->jsonString('url'), [['data', 'hello world', '2.f']], $member);
+            $steps['file of another size'] = $server->send('GET', "{$events}/{$other->jsonString('sendResponse.id')}/events?{$range}", $owner);
+
+            $steps['member events'] = $server->send('GET', "/api/organizations/{$org}/users/{$memberId}/events?{$range}", $owner);
+            $steps['organization events'] = $server->send('GET', "/api/organizations/{$org}/events?{$range}", $owner);
+            $steps['as member'] = $server->send('GET', "{$events}/{$textId}/events?{$range}", $member);
+            $steps['unknown send'] = $server->send('GET', "{$events}/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/events?{$range}", $owner);
+            $steps['invalid send id'] = $server->send('GET', "{$events}/nope/events?{$range}", $owner);
+            $steps['without range'] = $server->send('GET', "{$events}/{$textId}/events", $owner);
+            $steps['invalid token'] = $server->send('GET', "{$events}/{$textId}/events?{$range}&continuationToken=x", $owner);
+            $steps['before a token'] = $server->send('GET', "{$events}/{$textId}/events?{$range}&continuationToken=2000-01-02T00:00:00.000000Z", $owner);
+
+            return $steps;
+        });
+    }
+
     public function test_events_disabled(): void
     {
         $this->assertSameFlows(function (Server $server): array {
@@ -114,6 +165,7 @@ class EventTest extends DifferentialTestCase
 
             $steps['organization events'] = $server->send('GET', "/api/organizations/{$org}/events?{$range}", $owner);
             $steps['cipher events'] = $server->send('GET', "/api/ciphers/{$cipher}/events?{$range}", $owner);
+            $steps['send events'] = $server->send('GET', "/api/organizations/{$org}/sends/{$cipher}/events?{$range}", $owner);
             $steps['invalid start'] = $server->send('GET', "/api/organizations/{$org}/events?start=yesterday&end=x", $owner);
             $steps['collect'] = $server->json('POST', '/events/collect', [['type' => 1107, 'cipherId' => $cipher, 'date' => 'not a date']], $owner);
 

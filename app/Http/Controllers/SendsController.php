@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Auth\ClientIp;
 use App\Auth\Headers;
 use App\Auth\Jwt;
 use App\Auth\JwtIssuer;
@@ -19,6 +20,8 @@ use App\Http\HttpStatus;
 use App\Http\Json;
 use App\Models\Attachment;
 use App\Models\Device;
+use App\Models\DeviceType;
+use App\Models\Event;
 use App\Models\Send;
 use App\Models\SendControls;
 use App\Notifications\Notify;
@@ -94,6 +97,7 @@ final readonly class SendsController
         $this->enforceSendPolicy($send, $headers);
         $send->save();
         $this->nt->sendSendUpdate(UpdateType::SyncSendCreate, $send, $send->updateUsersRevision(), $headers->device);
+        self::logEvent($send->createdEventType(), $send, $headers);
 
         return Json::response($send->toApi());
     }
@@ -143,6 +147,8 @@ final readonly class SendsController
         $fileData = [...(array) JsonValue::toArrays($fileData), 'id' => $fileId, 'size' => $fileLength, 'sizeName' => Attachment::displaySize($fileLength)];
         $send->data = Json::encode(Json::sorted($fileData));
         $send->save();
+        // Not again when the file is uploaded.
+        self::logEvent($send->createdEventType(), $send, $headers);
 
         return Json::response(Json::sorted([
             // FileUploadType::Direct: to this server, not to Azure.
@@ -197,6 +203,7 @@ final readonly class SendsController
         if ($size !== $sendFile['size']) {
             $send->deleteSend();
             $this->nt->sendSendUpdate(UpdateType::SyncSendDelete, $send, $send->updateUsersRevision(), $headers->device);
+            self::logEvent(Event::SEND_DELETED_FILE, $send, $headers);
 
             throw ApiError::message('Send file size does not match.', logMessage: "Expected a file size of {$sendFile['size']} got {$size}");
         }
@@ -210,16 +217,19 @@ final readonly class SendsController
 
     /**
      * POST /api/sends/access: a text Send for whoever holds its access token.
-     * File Sends count their access at the download.
+     * File Sends count and log their access at the download.
      */
-    public function postAccess(SendHeaders $sendHeaders): Response
+    public function postAccess(SendHeaders $sendHeaders, Request $request): Response
     {
         $send = Send::findByUuid($sendHeaders->sendId) ?? throw ApiError::message(self::INACCESSIBLE, 404);
         if (! $send->isAccessible()) {
             throw ApiError::message(self::INACCESSIBLE, 404);
         }
-        if ($send->atype === Send::TYPE_TEXT && ! $send->registerAccess()) {
-            throw ApiError::message(self::INACCESSIBLE, 404);
+        if ($send->atype === Send::TYPE_TEXT) {
+            if (! $send->registerAccess()) {
+                throw ApiError::message(self::INACCESSIBLE, 404);
+            }
+            $this->logAccess(Event::SEND_ACCESSED_TEXT, $send, $request);
         }
 
         $this->nt->sendSendUpdate(UpdateType::SyncSendUpdate, $send, $send->updateUsersRevision(), self::anonPushDevice());
@@ -258,6 +268,8 @@ final readonly class SendsController
             'iss' => $this->jwt->issuer(JwtIssuer::Send),
             'sub' => "{$send->uuid}/{$fileId}",
         ]);
+        // Like upstream, with the link and not when the file is downloaded with it.
+        $this->logAccess(Event::SEND_ACCESSED_FILE, $send, $request);
 
         return Json::response(Json::sorted([
             'object' => 'send-fileDownload',
@@ -313,6 +325,7 @@ final readonly class SendsController
             ?? throw ApiError::message(self::NOT_FOUND, 404, 'Send send_id is invalid or does not belong to user');
 
         $this->updateSendFromData($send, $data, $headers);
+        self::logEvent($send->eventType(Event::SEND_EDITED_TEXT, Event::SEND_EDITED_FILE), $send, $headers);
 
         return Json::response($send->toApi());
     }
@@ -327,6 +340,7 @@ final readonly class SendsController
 
         $send->deleteSend();
         $this->nt->sendSendUpdate(UpdateType::SyncSendDelete, $send, $send->updateUsersRevision(), $headers->device);
+        self::logEvent($send->eventType(Event::SEND_DELETED_TEXT, Event::SEND_DELETED_FILE), $send, $headers);
 
         return new EmptyResponse;
     }
@@ -347,6 +361,7 @@ final readonly class SendsController
         $this->enforceSendPolicy($send, $headers);
         $send->save();
         $this->nt->sendSendUpdate(UpdateType::SyncSendUpdate, $send, $send->updateUsersRevision(), $headers->device);
+        self::logEvent($send->eventType(Event::SEND_EDITED_TEXT, Event::SEND_EDITED_FILE), $send, $headers);
 
         return Json::response($send->toApi());
     }
@@ -489,5 +504,20 @@ final readonly class SendsController
             throw ApiError::message('Due to an Enterprise Policy, you are only able to delete an existing Send.');
         }
         SendControls::check($headers->user->uuid, $send);
+    }
+
+    private static function logEvent(int $type, Send $send, Headers $headers): void
+    {
+        Event::logSend($type, $send, $headers->device->atype, $headers->ip);
+    }
+
+    /**
+     * The access of someone without an account, by their Device-Type (an
+     * unknown browser when missing or no number) and address.
+     */
+    private function logAccess(int $type, Send $send, Request $request): void
+    {
+        $deviceType = CheckedInt::parseI32((string) $request->headers->get('Device-Type')) ?? DeviceType::UnknownBrowser->value;
+        Event::logSend($type, $send, $deviceType, ClientIp::resolve($request, $this->config));
     }
 }

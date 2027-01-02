@@ -401,7 +401,8 @@ final class Send extends Model
     }
 
     /**
-     * Deletes the Sends past their deletion date; failures are ignored like upstream.
+     * purge_sends: deletes the Sends past their deletion date, which is
+     * logged as done by the server; failures are ignored like upstream.
      */
     public static function purge(): void
     {
@@ -410,8 +411,30 @@ final class Send extends Model
                 $send->deleteSend();
             } catch (ApiError) {
                 // Tried again on the next run.
+                continue;
             }
+            Event::logSend($send->eventType(Event::SEND_DELETED_TEXT, Event::SEND_DELETED_FILE), $send, DeviceType::Server->value, null);
         }
+    }
+
+    /**
+     * sends::send_event_type: the one for the type of this Send.
+     */
+    public function eventType(int $text, int $file): int
+    {
+        return $this->atype === self::TYPE_FILE ? $file : $text;
+    }
+
+    /**
+     * sends::send_created_event_type: a new Send's event names its protection.
+     */
+    public function createdEventType(): int
+    {
+        return match (true) {
+            $this->auth_type === self::AUTH_EMAIL => $this->eventType(Event::SEND_CREATED_TEXT_WITH_EMAIL_VERIFICATION, Event::SEND_CREATED_FILE_WITH_EMAIL_VERIFICATION),
+            $this->password_hash !== null => $this->eventType(Event::SEND_CREATED_TEXT_WITH_PASSWORD_PROTECTION, Event::SEND_CREATED_FILE_WITH_PASSWORD_PROTECTION),
+            default => $this->eventType(Event::SEND_CREATED_TEXT, Event::SEND_CREATED_FILE),
+        };
     }
 
     /**

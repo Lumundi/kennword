@@ -286,6 +286,7 @@ Route::prefix('/api')->group(function (): void {
     // core::events
     Route::get('/organizations/{orgId}/events', [EventsController::class, 'getOrgEvents'])->name('core::events::get_org_events');
     Route::get('/ciphers/{cipherId}/events', [EventsController::class, 'getCipherEvents'])->name('core::events::get_cipher_events');
+    Route::get('/organizations/{orgId}/sends/{sendId}/events', [EventsController::class, 'getSendEvents'])->name('core::events::get_send_events');
     Route::get('/organizations/{orgId}/users/{memberId}/events', [EventsController::class, 'getUserEvents'])->name('core::events::get_user_events');
 
     // core::two_factor

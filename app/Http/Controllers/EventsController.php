@@ -46,8 +46,7 @@ final readonly class EventsController
 
         $events = new Collection;
         if ($this->config->bool('org_events_enabled')) {
-            [$start, $end] = self::dateRange($range);
-            $events = Event::findByOrganizationUuid($orgId, $start, $end);
+            $events = Event::findByOrganizationUuid($orgId, self::dateRange($range));
         }
 
         return self::list($events);
@@ -62,9 +61,32 @@ final readonly class EventsController
         $range = self::eventRange($request);
 
         $events = new Collection;
-        if ($this->config->bool('org_events_enabled') && Membership::userHasGeAdminAccessToCipher($headers->user->uuid, $cipherId)) {
-            [$start, $end] = self::dateRange($range);
-            $events = Event::findByCipherUuid($cipherId, $start, $end);
+        if ($this->config->bool('org_events_enabled')) {
+            $orgId = Cipher::findByUuid($cipherId)?->organization_uuid;
+            $member = $orgId === null ? null : Membership::findConfirmedByUserAndOrg($headers->user->uuid, $orgId);
+            if ($orgId !== null && $member !== null && self::mayReadEvents($member)) {
+                $events = Event::findByCipherUuid($cipherId, $orgId, self::dateRange($range));
+            }
+        }
+
+        return self::list($events);
+    }
+
+    /**
+     * GET /api/organizations/{org_id}/sends/{send_id}/events
+     */
+    public function getSendEvents(AdminHeaders $headers, Request $request, string $orgId, string $sendId): Response
+    {
+        $orgId = Uuid::parameter($request, $orgId);
+        $sendId = Uuid::parameter($request, $sendId);
+        $range = self::eventRange($request);
+        if ($orgId !== $headers->membership->org_uuid) {
+            throw ApiError::message('Organization not found', logMessage: "Organization id's do not match");
+        }
+
+        $events = new Collection;
+        if ($this->config->bool('org_events_enabled')) {
+            $events = Event::findByOrgAndSend($orgId, $sendId, self::dateRange($range));
         }
 
         return self::list($events);
@@ -84,8 +106,7 @@ final readonly class EventsController
 
         $events = new Collection;
         if ($this->config->bool('org_events_enabled')) {
-            [$start, $end] = self::dateRange($range);
-            $events = Event::findByOrgAndMember($orgId, $memberId, $start, $end);
+            $events = Event::findByOrgAndMember($orgId, $memberId, self::dateRange($range));
         }
 
         return self::list($events);
@@ -165,19 +186,27 @@ final readonly class EventsController
     }
 
     /**
-     * EventRange::date_range: a continuation token replaces the end.
+     * EventRange::date_range and the continuation token, which replaces the end.
      *
      * @param  array{start: string, end: string, continuationToken: ?string}  $range
-     * @return array{DateTimeImmutable, DateTimeImmutable}
+     * @return array{DateTimeImmutable, DateTimeImmutable, ?DateTimeImmutable} Start, end and token
      *
      * @throws ApiError
      */
     private static function dateRange(array $range): array
     {
-        return [
-            Dates::parseUtc($range['start']) ?? throw ApiError::message('Invalid start date'),
-            Dates::parseUtc($range['continuationToken'] ?? $range['end']) ?? throw ApiError::message('Invalid end date'),
-        ];
+        $start = Dates::parseUtc($range['start']) ?? throw ApiError::message('Invalid start date');
+        $end = Dates::parseUtc($range['continuationToken'] ?? $range['end']) ?? throw ApiError::message('Invalid end date');
+
+        return [$start, $end, $range['continuationToken'] === null ? null : $end];
+    }
+
+    /**
+     * Whether the confirmed member may read the event log: owners and admins.
+     */
+    private static function mayReadEvents(Membership $member): bool
+    {
+        return $member->atLeast(Membership::TYPE_ADMIN);
     }
 
     /**

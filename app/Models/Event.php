@@ -9,6 +9,7 @@ use App\Models\Casts\NaiveDateTime;
 use App\Support\Dates;
 use App\Support\Random;
 use DateTimeImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Query\JoinClause;
 use Illuminate\Database\QueryException;
@@ -34,6 +35,7 @@ use Throwable;
  * @property ?string $provider_uuid
  * @property ?string $provider_user_uuid
  * @property ?string $provider_org_uuid
+ * @property ?string $send_uuid
  */
 final class Event extends Model
 {
@@ -134,6 +136,30 @@ final class Event extends Model
 
     public const int POLICY_UPDATED = 1700;
 
+    public const int SEND_CREATED_TEXT = 2500;
+
+    public const int SEND_CREATED_TEXT_WITH_EMAIL_VERIFICATION = 2501;
+
+    public const int SEND_CREATED_TEXT_WITH_PASSWORD_PROTECTION = 2502;
+
+    public const int SEND_CREATED_FILE = 2503;
+
+    public const int SEND_CREATED_FILE_WITH_EMAIL_VERIFICATION = 2504;
+
+    public const int SEND_CREATED_FILE_WITH_PASSWORD_PROTECTION = 2505;
+
+    public const int SEND_EDITED_TEXT = 2506;
+
+    public const int SEND_EDITED_FILE = 2507;
+
+    public const int SEND_DELETED_TEXT = 2508;
+
+    public const int SEND_DELETED_FILE = 2509;
+
+    public const int SEND_ACCESSED_TEXT = 2510;
+
+    public const int SEND_ACCESSED_FILE = 2511;
+
     /**
      * The events of one page; a full page has a continuation token.
      */
@@ -156,7 +182,7 @@ final class Event extends Model
     {
         $event = new self;
         $event->setRawAttributes(array_fill_keys(['uuid', 'event_type', 'user_uuid', 'org_uuid', 'cipher_uuid', 'collection_uuid', 'group_uuid', 'org_user_uuid',
-            'act_user_uuid', 'device_type', 'ip_address', 'event_date', 'policy_uuid', 'provider_uuid', 'provider_user_uuid', 'provider_org_uuid'], null));
+            'act_user_uuid', 'device_type', 'ip_address', 'event_date', 'policy_uuid', 'provider_uuid', 'provider_user_uuid', 'provider_org_uuid', 'send_uuid'], null));
         $event->uuid = Random::uuid();
         $event->event_type = $type;
         $event->event_date = $date ?? Dates::now();
@@ -224,7 +250,44 @@ final class Event extends Model
             $event->ip_address = $ip;
             $events[] = $event;
         }
+        self::saveAll($events);
+    }
 
+    /**
+     * api::core::events::log_send_event: one event for the Send's owner and
+     * one in each organization the owner is a confirmed member of.
+     *
+     * @param  ?string  $ip  None when no request caused the event, like the purge of expired Sends
+     */
+    public static function logSend(int $type, Send $send, int $deviceType, ?string $ip): void
+    {
+        if (! app(Config::class)->bool('org_events_enabled')) {
+            return;
+        }
+        // Who accesses a Send is not known, so the organizations see no acting user. Upstream credits the owner
+        // on the event without an organization.
+        $accessed = in_array($type, [self::SEND_ACCESSED_TEXT, self::SEND_ACCESSED_FILE], true);
+        $events = [];
+        foreach ([null, ...Membership::findConfirmedByUser($send->user_uuid)] as $membership) {
+            $event = self::new($type);
+            $event->user_uuid = $send->user_uuid;
+            $event->org_uuid = $membership?->org_uuid;
+            $event->act_user_uuid = $membership !== null && $accessed ? null : $send->user_uuid;
+            $event->send_uuid = $send->uuid;
+            $event->device_type = $deviceType;
+            $event->ip_address = $ip;
+            $events[] = $event;
+        }
+        self::saveAll($events);
+    }
+
+    /**
+     * Event::save_user_event: failures are ignored.
+     *
+     * @param  list<self>  $events
+     */
+    private static function saveAll(array $events): void
+    {
         foreach ($events as $event) {
             try {
                 self::query()->insertOrIgnore($event->getAttributes());
@@ -269,40 +332,25 @@ final class Event extends Model
             'providerId' => $this->provider_uuid,
             'providerUserId' => $this->provider_user_uuid,
             'providerOrganizationId' => $this->provider_org_uuid,
+            'sendId' => $this->send_uuid,
         ]);
     }
 
     /**
-     * The newest page of the organization's events between the dates.
+     * A page of events, the newest first: from the start to the end, both
+     * included, or with a continuation token those strictly before it.
      *
+     * @param  Builder<self>  $query
+     * @param  array{DateTimeImmutable, DateTimeImmutable, ?DateTimeImmutable}  $range  Start, end and token
      * @return Collection<int, self>
      */
-    public static function findByOrganizationUuid(string $orgUuid, DateTimeImmutable $start, DateTimeImmutable $end): Collection
+    private static function page(Builder $query, array $range): Collection
     {
-        return self::query()
-            ->where('org_uuid', $orgUuid)
-            ->whereBetween('event_date', [NaiveDateTime::format($start), NaiveDateTime::format($end)])
-            ->orderByDesc('event_date')
-            ->limit(self::PAGE_SIZE)
-            ->get();
-    }
+        [$start, $end, $before] = $range;
 
-    /**
-     * The organization's events about the member, of them or by them.
-     *
-     * @return Collection<int, self>
-     */
-    public static function findByOrgAndMember(string $orgUuid, string $memberUuid, DateTimeImmutable $start, DateTimeImmutable $end): Collection
-    {
-        return self::query()
-            ->join('users_organizations', function (JoinClause $join) use ($memberUuid, $orgUuid): void {
-                $join->where('users_organizations.uuid', '=', $memberUuid)->where('users_organizations.org_uuid', '=', $orgUuid);
-            })
-            ->where('event.org_uuid', $orgUuid)
-            ->whereBetween('event.event_date', [NaiveDateTime::format($start), NaiveDateTime::format($end)])
-            ->where(static fn ($query) => $query->where('event.org_user_uuid', $memberUuid)
-                ->orWhereColumn('event.user_uuid', 'users_organizations.user_uuid')
-                ->orWhereColumn('event.act_user_uuid', 'users_organizations.user_uuid'))
+        return $query
+            ->where('event.event_date', '>=', NaiveDateTime::format($start))
+            ->where('event.event_date', $before === null ? '<=' : '<', NaiveDateTime::format($before ?? $end))
             ->select('event.*')
             ->orderByDesc('event.event_date')
             ->limit(self::PAGE_SIZE)
@@ -310,16 +358,54 @@ final class Event extends Model
     }
 
     /**
+     * The newest page of the organization's events between the dates.
+     *
+     * @param  array{DateTimeImmutable, DateTimeImmutable, ?DateTimeImmutable}  $range
      * @return Collection<int, self>
      */
-    public static function findByCipherUuid(string $cipherUuid, DateTimeImmutable $start, DateTimeImmutable $end): Collection
+    public static function findByOrganizationUuid(string $orgUuid, array $range): Collection
     {
-        return self::query()
-            ->where('cipher_uuid', $cipherUuid)
-            ->whereBetween('event_date', [NaiveDateTime::format($start), NaiveDateTime::format($end)])
-            ->orderByDesc('event_date')
-            ->limit(self::PAGE_SIZE)
-            ->get();
+        return self::page(self::query()->where('event.org_uuid', $orgUuid), $range);
+    }
+
+    /**
+     * The organization's events about the member, of them or by them. Send
+     * events only by them, so not the accesses to their Sends.
+     *
+     * @param  array{DateTimeImmutable, DateTimeImmutable, ?DateTimeImmutable}  $range
+     * @return Collection<int, self>
+     */
+    public static function findByOrgAndMember(string $orgUuid, string $memberUuid, array $range): Collection
+    {
+        return self::page(self::query()
+            ->join('users_organizations', function (JoinClause $join) use ($memberUuid, $orgUuid): void {
+                $join->where('users_organizations.uuid', '=', $memberUuid)->where('users_organizations.org_uuid', '=', $orgUuid);
+            })
+            ->where('event.org_uuid', $orgUuid)
+            ->where(static fn (Builder $query) => $query->whereColumn('event.act_user_uuid', 'users_organizations.user_uuid')
+                ->orWhere(static fn (Builder $query) => $query->whereNull('event.send_uuid')
+                    ->where(static fn (Builder $query) => $query->where('event.org_user_uuid', $memberUuid)
+                        ->orWhereColumn('event.user_uuid', 'users_organizations.user_uuid')))), $range);
+    }
+
+    /**
+     * The events of the cipher in its organization.
+     *
+     * @param  array{DateTimeImmutable, DateTimeImmutable, ?DateTimeImmutable}  $range
+     * @return Collection<int, self>
+     */
+    public static function findByCipherUuid(string $cipherUuid, string $orgUuid, array $range): Collection
+    {
+        return self::page(self::query()->where('event.cipher_uuid', $cipherUuid)->where('event.org_uuid', $orgUuid), $range);
+    }
+
+    /**
+     * @param  array{DateTimeImmutable, DateTimeImmutable, ?DateTimeImmutable}  $range
+     * @return Collection<int, self>
+     */
+    public static function findByOrgAndSend(string $orgUuid, string $sendUuid, array $range): Collection
+    {
+        return self::page(self::query()->where('event.send_uuid', $sendUuid)->where('event.org_uuid', $orgUuid), $range);
     }
 
     public static function countByOrg(string $orgUuid): int
