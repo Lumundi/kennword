@@ -147,17 +147,24 @@ final readonly class CoseKey
     }
 
     /**
-     * COSEKey::verify_signature
+     * COSEKey::verify_signature: the curve decides about the hash. P-521 is
+     * never offered, nor supported by webauthn-rs.
      *
      * @throws WebauthnError
      */
     public function verify(string $signature, string $data): bool
     {
-        return self::verifyWith($this->type, $this->publicKey(), $signature, $data, $this->kind === 'EC_OKP' ? $this->x : null);
+        $type = match ($this->curve) {
+            'SECP256R1' => 'ES256',
+            'SECP384R1' => 'ES384',
+            default => $this->type,
+        };
+
+        return self::verifyWith($type, $this->publicKey(), $signature, $data, $this->kind === 'EC_OKP' ? $this->x : null);
     }
 
     /**
-     * pkey_verify_signature: ES256 and RS256 with SHA-256, EdDSA; nothing else.
+     * ES256 and RS256 with SHA-256, ES384 with SHA-384, EdDSA; nothing else.
      *
      * @param  string|null  $ed25519  The raw key, for EdDSA
      *
@@ -167,6 +174,7 @@ final readonly class CoseKey
     {
         return match ($type) {
             'ES256', 'RS256' => openssl_verify($data, $signature, $key, OPENSSL_ALGO_SHA256) === 1,
+            'ES384' => openssl_verify($data, $signature, $key, OPENSSL_ALGO_SHA384) === 1,
             'EDDSA' => strlen((string) $ed25519) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES && strlen($signature) === SODIUM_CRYPTO_SIGN_BYTES
                 ? sodium_crypto_sign_verify_detached($signature, $data, (string) $ed25519)
                 : throw new WebauthnError('OpenSSLError'),

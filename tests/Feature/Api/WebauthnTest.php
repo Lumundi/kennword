@@ -55,11 +55,11 @@ class WebauthnTest extends TestCase
         $this->assertSame(['displayName' => 'Judy', 'id' => SoftwareAuthenticator::base64((string) hex2bin(str_replace('-', '', $this->user->uuid))),
             'name' => 'judy@example.com'], $options['user']);
         $this->assertSame(['requireResidentKey' => false, 'residentKey' => 'discouraged', 'userVerification' => 'discouraged'], $options['authenticatorSelection']);
-        $this->assertSame([['alg' => -7, 'type' => 'public-key'], ['alg' => -257, 'type' => 'public-key']], $options['pubKeyCredParams']);
+        $this->assertSame([['alg' => -35, 'type' => 'public-key'], ['alg' => -257, 'type' => 'public-key'], ['alg' => -7, 'type' => 'public-key']], $options['pubKeyCredParams']);
         $this->assertSame([60000, [], 'ok', ''], [$options['timeout'], $options['excludeCredentials'], $options['status'], $options['errorMessage']]);
         $state = TwoFactor::findByUserAndType($this->user->uuid, TwoFactor::TYPE_WEBAUTHN_REGISTER_CHALLENGE)->data ?? '';
         $this->assertStringStartsWith('{"rs":{"allow_synchronised_authenticators":true,"authenticator_attachment":null,"challenge":"', $state);
-        $this->assertStringEndsWith('","credential_algorithms":["ES256","RS256"],"exclude_credentials":[],"extensions":{},"policy":"discouraged","require_resident_key":false}}', $state);
+        $this->assertStringEndsWith('","credential_algorithms":["ES384","RS256","ES256"],"exclude_credentials":[],"extensions":{},"policy":"discouraged","require_resident_key":false}}', $state);
 
         $key = new SoftwareAuthenticator;
         $activate = ['id' => 1, 'name' => 'First key', 'userVerificationToken' => $token];

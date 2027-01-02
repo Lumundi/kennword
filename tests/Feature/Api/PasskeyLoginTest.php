@@ -162,6 +162,23 @@ class PasskeyLoginTest extends TestCase
         $this->assertTrue($rotated->useChallenge(PHP_INT_MAX, $rotated->passkey()));
     }
 
+    public function test_keys_on_p384(): void
+    {
+        $this->start();
+        $passkey = SoftwareAuthenticator::passkey(key: SoftwareAuthenticator::ecKey('secp384r1'));
+        $this->create($this->creation(), $passkey)->assertStatus(200);
+        $record = json_decode($this->stored()->credential, true);
+        $this->assertSame(['ES384', 'SECP384R1'], [data_get($record, 'cred.cred.type_'), data_get($record, 'cred.cred.key.EC_EC2.curve')]);
+
+        $this->login($this->request(), $passkey)->assertStatus(200);
+
+        // Another key of the same kind does not sign for it.
+        $forged = SoftwareAuthenticator::passkey(credentialId: $passkey->credentialId, key: SoftwareAuthenticator::ecKey('secp384r1'));
+        $forged->userHandle = $passkey->userHandle;
+        $forged->counter = $passkey->counter;
+        $this->login($this->request(), $forged)->assertStatus(400)->assertJsonPath('message', 'Invalid credential');
+    }
+
     public function test_unsound_assertions_all_read_the_same(): void
     {
         $this->start();

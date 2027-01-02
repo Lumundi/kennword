@@ -13,7 +13,7 @@ use stdClass;
 /**
  * webauthn-rs 0.6.3 as Vaultwarden builds it: the relying party is DOMAIN's
  * host, its origin DOMAIN's origin, its name DOMAIN; ceremonies time out
- * after a minute; credentials use ES256 or RS256. Logging in with a passkey
+ * after a minute; credentials use ES384, RS256 or ES256. Logging in with a passkey
  * allows more origins (forPasskeyLogin()).
  *
  * Attestation statements are checked for the formats none, packed,
@@ -25,7 +25,7 @@ final readonly class Webauthn
 {
     private const int TIMEOUT_MILLIS = 60_000;
 
-    private const array ALGORITHMS = ['ES256', 'RS256'];
+    private const array ALGORITHMS = ['ES384', 'RS256', 'ES256'];
 
     /**
      * WEBAUTHN_ORIGINS: the official extensions in the Chrome Web Store (release and beta), the

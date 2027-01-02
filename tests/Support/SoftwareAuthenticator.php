@@ -6,7 +6,7 @@ use OpenSSLAsymmetricKey;
 use RuntimeException;
 
 /**
- * A WebAuthn authenticator in software, with an ES256 key: it answers the
+ * A WebAuthn authenticator in software, with an ES256 or ES384 key: it answers the
  * options of a registration or a login like a browser and security key
  * would, with "none", packed (self or with a certificate) or FIDO U2F
  * attestation. Maps are written in the order given, as CTAP does. As a
@@ -50,9 +50,9 @@ final class SoftwareAuthenticator
     /**
      * A discoverable credential that verifies the user, as for logging in without a user name.
      */
-    public static function passkey(string $origin = 'http://localhost', bool $prf = true): self
+    public static function passkey(string $origin = 'http://localhost', bool $prf = true, ?string $credentialId = null, ?OpenSSLAsymmetricKey $key = null): self
     {
-        $passkey = new self($origin);
+        $passkey = new self($origin, credentialId: $credentialId, key: $key);
         $passkey->userVerification = true;
         $passkey->prf = $prf;
 
@@ -207,17 +207,22 @@ final class SoftwareAuthenticator
 
     private static function signWith(OpenSSLAsymmetricKey $key, string $data): string
     {
-        return openssl_sign($data, $signature, $key, OPENSSL_ALGO_SHA256) && is_string($signature) ? $signature : throw new RuntimeException('Cannot sign');
+        $hash = (openssl_pkey_get_details($key)['bits'] ?? null) === 384 ? OPENSSL_ALGO_SHA384 : OPENSSL_ALGO_SHA256;
+
+        return openssl_sign($data, $signature, $key, $hash) && is_string($signature) ? $signature : throw new RuntimeException('Cannot sign');
     }
 
     /**
-     * The COSE key: kty EC2, alg ES256, crv P-256, x, y.
+     * The COSE key: kty EC2, alg ES256 or ES384, crv P-256 or P-384, x, y.
      */
     private function coseKey(): string
     {
         $coordinates = $this->coordinates();
 
-        return self::cbor(self::map([[1, 2], [3, -7], [-1, 1], [-2, self::bytes(substr($coordinates, 0, 32))], [-3, self::bytes(substr($coordinates, 32))]]));
+        $size = intdiv(strlen($coordinates), 2);
+        [$alg, $curve] = $size === 48 ? [-35, 2] : [-7, 1];
+
+        return self::cbor(self::map([[1, 2], [3, $alg], [-1, $curve], [-2, self::bytes(substr($coordinates, 0, $size))], [-3, self::bytes(substr($coordinates, $size))]]));
     }
 
     /**
@@ -233,12 +238,14 @@ final class SoftwareAuthenticator
         $details = openssl_pkey_get_details($this->key) ?: [];
         $ec = is_array($details['ec'] ?? null) ? $details['ec'] : [];
 
-        return str_pad(self::string($ec['x'] ?? null), 32, "\0", STR_PAD_LEFT).str_pad(self::string($ec['y'] ?? null), 32, "\0", STR_PAD_LEFT);
+        $size = ($details['bits'] ?? null) === 384 ? 48 : 32;
+
+        return str_pad(self::string($ec['x'] ?? null), $size, "\0", STR_PAD_LEFT).str_pad(self::string($ec['y'] ?? null), $size, "\0", STR_PAD_LEFT);
     }
 
-    private static function ecKey(): OpenSSLAsymmetricKey
+    public static function ecKey(string $curve = 'prime256v1'): OpenSSLAsymmetricKey
     {
-        return openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']) ?: throw new RuntimeException('Cannot create a key');
+        return openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => $curve]) ?: throw new RuntimeException('Cannot create a key');
     }
 
     public static function base64(string $bytes): string
