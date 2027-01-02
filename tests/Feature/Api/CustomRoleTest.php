@@ -647,7 +647,7 @@ class CustomRoleTest extends TestCase
             'reading manager' => [$assigned(Membership::TYPE_MANAGER, true, false), [400, 400, 400]],
             'managing user' => [$assigned(Membership::TYPE_USER, false, true), [200, 400, 400]],
             'writing user' => [$assigned(Membership::TYPE_USER, false, false), [400, 400, 400]],
-            'custom who edits any' => [$this->custom(CustomPermission::EditAnyCollection), [200, 200, 200]],
+            'custom who edits any' => [$this->custom(CustomPermission::EditAnyCollection), [200, 400, 200]],
             'custom who creates' => [$this->custom(CustomPermission::CreateNewCollections), [400, 200, 400]],
             'custom who imports' => [$this->custom(CustomPermission::AccessImportExport), [400, 200, 200]],
             'custom who manages users' => [$this->custom(CustomPermission::ManageUsers), [400, 400, 400]],

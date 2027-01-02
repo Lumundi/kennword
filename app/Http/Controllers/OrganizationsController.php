@@ -1549,7 +1549,8 @@ final readonly class OrganizationsController
             $existing[$collection->uuid] = $collection;
         }
         $editAny = $member->atLeast(Membership::TYPE_ADMIN) || $member->canEditAnyCollection();
-        $mayCreate = $editAny || $member->hasCustomPermission(CustomPermission::CreateNewCollections) || $member->hasCustomPermission(CustomPermission::AccessImportExport);
+        // Editing any collection does not include making new ones.
+        $mayCreate = $member->hasFullAccess() || $member->hasCustomPermission(CustomPermission::CreateNewCollections) || $member->hasCustomPermission(CustomPermission::AccessImportExport);
         $manageable = $editAny || $member->atype === Membership::TYPE_MANAGER ? [] : OrgCollection::findExplicitlyManageableByUser($orgId, $member->user_uuid);
 
         foreach ($collections as $data) {
